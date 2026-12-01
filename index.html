@@ -118,6 +118,14 @@ tailwind.config = {
   @keyframes barFill { from { width: 0%; } }
   .bar-animated > div:first-child { animation: barFill 0.6s cubic-bezier(0.16, 1, 0.3, 1) backwards; animation-delay: 0.2s; }
 
+  /* Cockpit Direction : la barre de période et les sous-onglets restent
+     visibles quand on descend dans la page. 64 px = hauteur de l'en-tête. */
+  .dir-sticky { position: sticky; top: 64px; z-index: 30; background: #fafafa; padding-bottom: 2px; }
+  body.dark .dir-sticky { background: #0f0f14; }
+  /* Sur petit écran l'en-tête de l'app passe sur deux lignes : une barre collée
+     à 64 px viendrait se poser dessus. On la laisse défiler. */
+  @media (max-width: 900px) { .dir-sticky { position: static; } }
+
   /* ===== DARK MODE ===== */
   body.dark { background: #0f0f14; color: #e0e0e8; }
   body.dark header { background: #1a1a24; border-color: #2a2a38; }
@@ -676,6 +684,11 @@ const state = {
   agendaCommerciaux: ['Alex', 'Marie', 'Leslie', 'Elisa', 'Flora', 'Nico', '__unassigned'],
   agendaEventTypes: ['rappel', 'calendly', 'rappelCalendly', 'calendlyPris', 'calendlyVisio', 'calendlyWebi', 'bilanCentre'],
   dirDate: null,          // jour affiché dans l'onglet Direction (null = aujourd'hui)
+  // Cockpit refondu le 1er déc. 2026 : six sous-onglets, et des blocs qu'on
+  // replie. Les deux se gardent dans le navigateur, pour rouvrir le cockpit
+  // tel qu'on l'a laissé.
+  dirOnglet: localStorage.getItem('mabeautyplus_dir_onglet') || 'synthese',
+  dirPlies: (function () { try { return JSON.parse(localStorage.getItem('mabeautyplus_dir_plies') || '{}'); } catch (e) { return {}; } })(),
   dirCentre: null,        // filtre centre (null = tous)
   dirCommercial: null,    // filtre commerciale (null = toutes)
   dirPeriode: 'day',      // période Direction : day | 7d | month | lastmonth | all | custom
@@ -2169,59 +2182,1089 @@ function dirShowList(key) {
   });
 }
 
+/* ============================================================================
+ * COCKPIT DIRECTION — refonte de lecture, 1er déc. 2026
+ * Tout était déjà là, mais empilé sur une colonne de cinq mille pixels : à
+ * force, on ne voyait plus rien. Aucun chiffre n'a été retiré ni recalculé.
+ * Ce qui change, et pourquoi :
+ *   · six sous-onglets — on ne lit qu'une question à la fois ;
+ *   · chaque gros tableau se replie, et l'app se souvient de ce qui est replié ;
+ *   · une bande de tête qui sort du lot les trois chiffres de direction ;
+ *   · une couleur par notion (lead, contact, bilan, cure, argent, alerte),
+ *     toujours la même, pour reconnaître un chiffre sans lire son étiquette ;
+ *   · les taux portent leur fraction et une barre, au lieu d'un pourcentage nu ;
+ *   · la barre de période reste collée en haut : on change de période sans
+ *     remonter.
+ * ============================================================================ */
+
+// Encre d'un chiffre posé à même la page (ou sur une carte blanche). Sur les
+// pastilles pastel, qui restent claires dans les deux modes, on garde « texte ».
+function dirEncre(cle) {
+  var c = DIR_C[cle] || DIR_C.neutre;
+  return document.body.classList.contains('dark') ? c.fort : c.texte;
+}
+
+// Une notion, une couleur. Jamais deux sens pour la même teinte.
+var DIR_C = {
+  lead:    { fort: '#378ADD', fond: '#E6F1FB', texte: '#0C447C' },  // ce qui entre
+  contact: { fort: '#1D9E75', fond: '#E1F5EE', texte: '#085041' },  // ce qu'on joint
+  bilan:   { fort: '#8B5CF6', fond: '#F1EBFE', texte: '#4C1D95' },  // le rendez-vous
+  cure:    { fort: '#639922', fond: '#F0F7E6', texte: '#27500A' },  // la vente
+  argent:  { fort: '#D63E99', fond: '#FDECF7', texte: '#9D174D' },  // l'encaissé
+  alerte:  { fort: '#E24B4A', fond: '#FCEBEB', texte: '#791F1F' },  // ce qui cloche
+  attente: { fort: '#D97706', fond: '#FEF3C7', texte: '#78350F' },  // ce qui traîne
+  neutre:  { fort: '#737373', fond: '#F5F5F5', texte: '#404040' },
+};
+
+var DIR_ONGLETS = [
+  { id: 'synthese',    libelle: 'Vue d\'ensemble' },
+  { id: 'tunnel',      libelle: 'Tunnel' },
+  { id: 'argent',      libelle: 'CA & centres' },
+  { id: 'equipes',     libelle: 'Équipes' },
+  { id: 'acquisition', libelle: 'Acquisition' },
+  { id: 'alertes',     libelle: 'Alertes' },
+];
+
+/* ---- Blocs repliables ---------------------------------------------------- */
+// Ce que chacun replie lui appartient : on le garde dans le navigateur, pour
+// que le cockpit se rouvre tel qu'on l'a laissé.
+function dirPlie(id) { return !!state.dirPlies[id]; }
+
+function dirBasculerPli(id, force) {
+  state.dirPlies[id] = (force === undefined) ? !state.dirPlies[id] : !!force;
+  try { localStorage.setItem('mabeautyplus_dir_plies', JSON.stringify(state.dirPlies)); } catch (e) {}
+}
+
+function dirBloc(id, titre, sousTitre, mode, contenu, chiffreDroite) {
+  var plie = dirPlie(id);
+  return '<section class="bg-white rounded-xl border border-neutral-200 overflow-hidden">' +
+    '<header class="flex items-center gap-3 px-4 py-3 cursor-pointer select-none hover:bg-neutral-50" data-dir-pli="' + id + '" title="' + (plie ? 'Déplier' : 'Replier') + '">' +
+      '<span class="text-neutral-400 text-[10px] shrink-0" style="display:inline-block;transform:rotate(' + (plie ? '0' : '90') + 'deg);">▶</span>' +
+      '<div class="min-w-0 flex-1">' +
+        '<h3 class="text-sm font-bold text-neutral-900 flex items-center gap-2 flex-wrap">' + titre + (mode ? ' ' + dirModeBadge(mode) : '') + '</h3>' +
+        (sousTitre ? '<p class="text-[11px] text-neutral-500">' + sousTitre + '</p>' : '') +
+      '</div>' +
+      (chiffreDroite || '') +
+    '</header>' +
+    (plie ? '' : '<div class="px-4 pb-4 pt-0.5 border-t border-neutral-100">' + contenu + '</div>') +
+  '</section>';
+}
+
+// Le chiffre que le bloc résume, visible même replié.
+function dirResume(valeur, libelle, cle) {
+  return '<div class="shrink-0 text-right">' +
+    '<p class="text-base font-bold leading-none" style="color:' + dirEncre(cle) + ';">' + valeur + '</p>' +
+    '<p class="text-[10px] text-neutral-400 mt-0.5">' + libelle + '</p>' +
+  '</div>';
+}
+
+/* ---- Cartes de chiffres -------------------------------------------------- */
+function dirKpi(libelle, valeur, sous, cle, listKey) {
+  var c = DIR_C[cle] || DIR_C.neutre;
+  return '<div class="bg-white rounded-xl border border-neutral-200 p-4 relative overflow-hidden' +
+      (listKey ? ' cursor-pointer hover:border-neutral-300 hover:shadow-sm transition-all" data-dir-list="' + listKey + '"' : '"') + '>' +
+    '<span style="position:absolute;left:0;top:0;bottom:0;width:3px;background:' + c.fort + ';"></span>' +
+    '<p class="text-[11px] font-semibold uppercase tracking-wide" style="color:' + dirEncre(cle) + ';">' + libelle + '</p>' +
+    '<p class="text-3xl font-bold mt-1 text-neutral-900">' + valeur + '</p>' +
+    '<p class="text-xs text-neutral-500 mt-0.5">' + sous + '</p>' +
+  '</div>';
+}
+
+function dirTuile(libelle, valeur, cle, listKey) {
+  var c = DIR_C[cle] || DIR_C.neutre;
+  return '<div class="rounded-lg p-3 text-center' + (listKey ? ' cursor-pointer hover:opacity-80" data-dir-list="' + listKey + '"' : '"') +
+    ' style="background:' + c.fond + ';">' +
+    '<p class="text-2xl font-bold" style="color:' + c.texte + ';">' + valeur + '</p>' +
+    '<p class="text-[11px] font-medium mt-0.5" style="color:' + c.texte + ';opacity:0.85;">' + libelle + '</p>' +
+  '</div>';
+}
+
+// Un taux nu ne dit rien : on montre aussi la fraction dont il sort et une barre.
+function dirTaux(libelle, num, den, cle, sous) {
+  var pct = den ? Math.round(num / den * 100) : null;
+  var c = DIR_C[cle] || DIR_C.neutre;
+  return '<div class="bg-white rounded-xl border border-neutral-200 p-3.5">' +
+    '<div class="flex items-baseline justify-between gap-2">' +
+      '<p class="text-2xl font-bold" style="color:' + (pct == null ? '#A3A3A3' : dirEncre(cle)) + ';">' + (pct == null ? '—' : pct + '%') + '</p>' +
+      '<p class="text-[10px] text-neutral-400 whitespace-nowrap">' + num + ' / ' + den + '</p>' +
+    '</div>' +
+    '<p class="text-[11px] font-semibold text-neutral-600 mt-1 leading-tight">' + libelle + '</p>' +
+    '<div class="h-1.5 rounded-full mt-2 overflow-hidden" style="background:' + c.fond + ';">' +
+      '<div class="h-full rounded-full" style="width:' + (pct == null ? 0 : Math.min(100, pct)) + '%;background:' + c.fort + ';"></div>' +
+    '</div>' +
+    (sous ? '<p class="text-[10px] text-neutral-400 mt-1.5 leading-tight">' + sous + '</p>' : '') +
+  '</div>';
+}
+
+/* ---- CA réel : calculé une fois, lu par le bandeau et par sa section ------ */
+function dirCAPeriode() {
+  var b = dirPeriodeBounds();
+  var periode = { fiches: 0, cures: 0, caCures: 0, bilans: 0, caBilans: 0, avoirs: 0, ca: 0 };
+  var global = { ca: 0, caCures: 0, caBilans: 0, avoirs: 0, cures: 0 };
+  if (state.dirDataStatus.clients !== 'ok') return { periode: periode, global: global, pret: false };
+
+  // RÈGLE DE CA COMMUNE AUX TROIS TABLEAUX DE BORD DU GROUPE (12 novembre 2026) :
+  //   CA = les 9 colonnes de cure + « Bilan seul » − « Avoir »
+  //   Date de la vente = « Date validation », sinon « Date bilan », sinon « date de création »
+  // Les compteurs restent séparés : une cure vaut ~1 380 €, un bilan ~110 €, on ne
+  // les fond jamais dans un même compteur d'unités.
+  state.clients.forEach(function (c) {
+    global.ca += c.ca; global.caCures += c.caCures;
+    global.caBilans += (c.bilanSeul || 0); global.avoirs += c.avoir; global.cures += c.nbCures;
+    var dans = function (d) {
+      if (!d) return false;
+      var x = new Date(d);
+      if (b.start && x < b.start) return false;
+      if (b.end && x >= b.end) return false;
+      return true;
+    };
+    // ① la 1re cure, le bilan payant et l'avoir, au mois de la fiche
+    if (dans(c.dateCure1)) {
+      periode.fiches++;
+      if (c.cure1 != null && c.cure1 > 0) { periode.cures++; periode.caCures += c.cure1; }
+      if (c.bilanSeul) { periode.bilans++; periode.caBilans += c.bilanSeul; }
+      periode.avoirs += c.avoir;
+      periode.ca += (c.cure1 || 0) + (c.bilanSeul || 0) - c.avoir;
+    }
+    // ② les renouvellements, le jour du rachat
+    if (c.renouvellements && dans(c.venteLe)) {
+      periode.cures += Math.max(0, c.nbCures - ((c.cure1 != null && c.cure1 > 0) ? 1 : 0));
+      periode.caCures += c.renouvellements;
+      periode.ca += c.renouvellements;
+    }
+  });
+  return { periode: periode, global: global, pret: true };
+}
+
+/* ---- La bande de tête : les trois chiffres de direction ------------------ */
+function dirBandeau(m, ca) {
+  var b = dirPeriodeBounds();
+  var caValeur = ca.pret ? ca.periode.ca : m.ca;
+  var caSous = ca.pret
+    ? 'Encaissé en centre · CRM News'
+    : (state.dirDataStatus.clients === 'pending' || state.dirDataStatus.clients === 'loading'
+        ? 'D\'après les fiches prospects — CRM News charge encore'
+        : 'D\'après les fiches prospects — CRM News indisponible');
+  var curesValeur = ca.pret ? ca.periode.cures : m.cures;
+
+  function gros(valeur, libelle, sous) {
+    return '<div class="min-w-0">' +
+      '<p class="text-[11px] font-semibold uppercase tracking-wide opacity-70">' + libelle + '</p>' +
+      '<p class="text-4xl font-bold leading-tight mt-0.5">' + valeur + '</p>' +
+      '<p class="text-[11px] opacity-70 mt-0.5">' + sous + '</p>' +
+    '</div>';
+  }
+  function petit(valeur, libelle) {
+    return '<div class="text-center"><p class="text-xl font-bold leading-none">' + valeur + '</p>' +
+      '<p class="text-[10px] opacity-70 mt-1">' + libelle + '</p></div>';
+  }
+
+  return '<div class="rounded-2xl p-5 text-white" style="background:linear-gradient(120deg,#171717 0%,#2B1B3D 55%,#5B2050 100%);">' +
+    '<div class="flex flex-wrap items-end gap-x-10 gap-y-5">' +
+      gros(dirEuro(caValeur), 'Chiffre d\'affaires', caSous) +
+      gros(curesValeur, 'Cures vendues', ca.pret ? 'Encaissées en centre · CRM News' : 'D\'après les fiches prospects') +
+      gros(dirPct(m.cures, m.leads), 'Lead → Cure', m.cures + ' cures pour ' + m.leads + ' leads') +
+      '<div class="flex-1"></div>' +
+      '<div class="grid grid-cols-4 gap-5">' +
+        petit(m.leads, 'Leads') +
+        petit(m.joints + ' / ' + m.appeles, 'Joints / appelés') +
+        petit(m.bilansPlacesJour, 'Bilans placés') +
+        petit(m.bilansRealises, 'Bilans réalisés') +
+      '</div>' +
+    '</div>' +
+  '</div>';
+}
+
+/* ---- La barre des sous-onglets ------------------------------------------- */
+function dirBarreOnglets(compteurs) {
+  return '<div class="flex items-center gap-1.5 flex-wrap">' +
+    DIR_ONGLETS.map(function (o) {
+      var actif = state.dirOnglet === o.id;
+      var n = compteurs[o.id];
+      var pastille = n
+        ? '<span class="ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold" title="' + n + ' fiches à traiter tout de suite" style="background:' +
+            (actif ? 'rgba(255,255,255,0.25)' : DIR_C.alerte.fond) + ';color:' + (actif ? '#fff' : DIR_C.alerte.texte) + ';">' + (n > 99 ? '99+' : n) + '</span>'
+        : '';
+      return '<button data-dir-onglet="' + o.id + '" class="px-3.5 py-2 rounded-lg text-sm font-semibold border transition-all ' +
+        (actif ? 'text-white border-transparent' : 'bg-white border-neutral-200 text-neutral-600 hover:border-neutral-300') + '"' +
+        (actif ? ' style="background:#171717;"' : '') + '>' + o.libelle + pastille + '</button>';
+    }).join('') +
+    '<div class="flex-1"></div>' +
+    '<button id="dir-tout-plier" class="px-2.5 py-1.5 rounded-lg text-xs font-medium border border-neutral-200 bg-white text-neutral-600 hover:border-neutral-300">' +
+      (dirToutPlie() ? 'Tout déplier' : 'Tout replier') + '</button>' +
+  '</div>';
+}
+
+// Les blocs de l'onglet affiché, pour que « Tout replier » ne parle que de lui.
+function dirBlocsDeLOnglet() {
+  var par = {
+    synthese: ['appels', 'bilans', 'taux'],
+    tunnel: ['tunnel', 'tauxtunnel'],
+    argent: ['careel', 'centres', 'raisons'],
+    equipes: ['equipe', 'therapeutes', 'primes'],
+    acquisition: ['canaux', 'telephone', 'heures', 'calendly'],
+    alertes: ['alertes'],
+  };
+  return par[state.dirOnglet] || [];
+}
+
+function dirToutPlie() {
+  var ids = dirBlocsDeLOnglet();
+  return ids.length > 0 && ids.every(function (i) { return dirPlie(i); });
+}
+
+/* ---- Tunnel commercial ---------------------------------------------------
+ * Chaque fonction de section rend { sous, html } : le sous-titre va dans
+ * l'en-tête repliable, le html dans le corps du bloc. */
 function renderDirTunnelSection() {
   var f = computeDirFunnel();
   var b = dirPeriodeBounds();
   var stages = [
-    { label: 'Leads entrants', val: f.leads, color: '#378ADD', key: dirRegisterList('tun_leads', 'Tunnel · Leads entrants', f.lists.leads) },
-    { label: 'Appelés', val: f.appeles, color: '#3ba7d1', key: dirRegisterList('tun_appeles', 'Tunnel · Appelés', f.lists.appeles) },
-    { label: 'Ont répondu', val: f.repondus, color: '#1D9E75', key: dirRegisterList('tun_repondus', 'Tunnel · Ont répondu', f.lists.repondus) },
-    { label: 'Bilans posés', val: f.bilansPlaces, color: '#8B5CF6', key: dirRegisterList('tun_bilans', 'Tunnel · Bilans posés sur la période', f.lists.bilansPlaces) },
-    { label: 'Bilans réalisés', val: f.bilansRealises, color: '#0D9488', key: dirRegisterList('tun_realises', 'Tunnel · Bilans réalisés', f.lists.bilansRealises) },
-    { label: 'Cures vendues', val: f.cures, color: '#639922', key: dirRegisterList('tun_cures', 'Tunnel · Cures vendues', f.lists.cures) }
+    { label: 'Leads entrants',  val: f.leads,          cle: 'lead',    key: dirRegisterList('tun_leads', 'Tunnel · Leads entrants', f.lists.leads) },
+    { label: 'Appelés',         val: f.appeles,        cle: 'lead',    key: dirRegisterList('tun_appeles', 'Tunnel · Appelés', f.lists.appeles) },
+    { label: 'Ont répondu',     val: f.repondus,       cle: 'contact', key: dirRegisterList('tun_repondus', 'Tunnel · Ont répondu', f.lists.repondus) },
+    { label: 'Bilans posés',    val: f.bilansPlaces,   cle: 'bilan',   key: dirRegisterList('tun_bilans', 'Tunnel · Bilans posés sur la période', f.lists.bilansPlaces) },
+    { label: 'Bilans réalisés', val: f.bilansRealises, cle: 'bilan',   key: dirRegisterList('tun_realises', 'Tunnel · Bilans réalisés', f.lists.bilansRealises) },
+    { label: 'Cures vendues',   val: f.cures,          cle: 'cure',    key: dirRegisterList('tun_cures', 'Tunnel · Cures vendues', f.lists.cures) }
   ];
 
-  var rows = stages.map(function(s, i) {
-    var w = f.leads ? Math.max(2, Math.round(s.val / f.leads * 100)) : 0;
+  var plusHaute = Math.max.apply(null, [1].concat(stages.map(function (s) { return s.val; })));
+  var rows = stages.map(function (s, i) {
+    var c = DIR_C[s.cle];
+    var w = Math.max(2, Math.round(s.val / plusHaute * 100));
     var pctPrev = i === 0 ? '100%' : dirPct(s.val, stages[i - 1].val);
-    return '<div class="flex items-center gap-3 cursor-pointer hover:opacity-80" data-dir-list="' + s.key + '">' +
+    // La perte entre deux étapes est le vrai sujet : on l'écrit, au lieu de la
+    // laisser deviner dans l'écart entre deux barres.
+    var perte = i === 0 ? 0 : Math.max(0, stages[i - 1].val - s.val);
+    return '<div class="flex items-center gap-3 cursor-pointer hover:opacity-80 py-0.5" data-dir-list="' + s.key + '">' +
       '<div class="w-32 text-right text-xs font-medium text-neutral-600 shrink-0">' + s.label + '</div>' +
-      '<div class="flex-1 h-8 bg-neutral-100 rounded-lg overflow-hidden relative">' +
-        '<div class="h-full rounded-lg flex items-center px-2.5" style="width:' + w + '%;background:' + s.color + ';min-width:44px;">' +
-          '<span class="text-xs font-bold text-white">' + s.val + '</span>' +
+      '<div class="flex-1 h-9 rounded-lg overflow-hidden relative" style="background:' + c.fond + ';">' +
+        '<div class="h-full rounded-lg flex items-center px-2.5" style="width:' + w + '%;background:' + c.fort + ';min-width:46px;">' +
+          '<span class="text-sm font-bold text-white">' + s.val + '</span>' +
         '</div>' +
       '</div>' +
-      '<div class="w-14 text-xs font-semibold text-neutral-700 shrink-0">' + pctPrev + '</div>' +
+      '<div class="w-12 text-right text-xs font-bold shrink-0" style="color:' + dirEncre(s.cle) + ';">' + pctPrev + '</div>' +
+      '<div class="w-16 text-right text-[11px] shrink-0" style="color:' + (perte ? DIR_C.alerte.fort : '#D4D4D4') + ';">' +
+        (i === 0 ? '' : (perte ? '− ' + perte : '0')) + '</div>' +
     '</div>';
   }).join('');
 
-  function tauxCard2(label, value, sub) {
-    return '<div class="bg-white rounded-xl border border-neutral-200 p-3.5 text-center">' +
-      '<p class="text-xl font-bold text-neutral-900">' + value + '</p>' +
-      '<p class="text-[11px] font-semibold text-neutral-600 mt-0.5">' + label + '</p>' +
-      '<p class="text-[10px] text-neutral-400 mt-0.5">' + sub + '</p>' +
+  return {
+    sous: 'Chaque étape compte les actions datées sur la période : leads créés, appels passés, bilans posés (jour de la prise de RDV), cures vendues · ' + b.label,
+    resume: dirResume(dirPct(f.cures, f.leads), 'Lead → Cure', 'cure'),
+    html:
+      '<div class="flex items-center gap-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wide text-neutral-400">' +
+        '<div class="w-32 shrink-0"></div><div class="flex-1"></div>' +
+        '<div class="w-12 text-right shrink-0">Passage</div><div class="w-16 text-right shrink-0">Perdus</div>' +
+      '</div>' +
+      '<div class="space-y-1.5">' + rows + '</div>'
+  };
+}
+
+function renderDirTauxTunnelSection() {
+  var f = computeDirFunnel();
+  return {
+    sous: 'Les sept taux du tunnel, chacun avec la fraction dont il sort',
+    html: '<div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2.5">' +
+      dirTaux('Taux de réponse', f.repondus, f.appeles, 'contact', 'Répondu / appelés') +
+      dirTaux('Placement bilan', f.bilansPlaces, f.repondus, 'bilan', 'Bilans / répondus') +
+      dirTaux('Placement global', f.bilansPlaces, f.leads, 'bilan', 'Bilans / leads') +
+      dirTaux('Présence bilan', f.bilansRealises, f.bilansPlaces, 'bilan', 'Réalisés / placés') +
+      dirTaux('Annulation', f.bilansAnnules, f.bilansPlaces, 'alerte', 'Annulés / placés') +
+      dirTaux('Transfo centre', f.cures, f.bilansRealises, 'cure', 'Cures / réalisés') +
+      dirTaux('Lead → Cure', f.cures, f.leads, 'cure', dirEuro(f.ca)) +
+    '</div>'
+  };
+}
+
+/* ---- CA réel (CRM News) -------------------------------------------------- */
+function renderDirCAReelSection() {
+  var st = state.dirDataStatus.clients;
+  var b = dirPeriodeBounds();
+
+  if (st !== 'ok') {
+    var msg = st === 'noaccess'
+      ? '⚠️ Ta clé Airtable n\'a pas encore accès à la base CRM News. Va sur airtable.com/create/tokens → ton token → Access → Add a base → CRM News → Save. Puis recharge la page.'
+      : st === 'err' ? '⚠️ Erreur de chargement de CRM News — recharge la page ou regarde la console (F12).'
+      : '⏳ Chargement des encaissements CRM News…';
+    return { sous: 'Ce qui a été réellement encaissé en centre', html: '<p class="text-sm text-neutral-600 pt-2">' + msg + '</p>' };
+  }
+
+  var ca = dirCAPeriode();
+  var periode = ca.periode, global = ca.global;
+
+  function caCard(label, valeur, sous, cle) {
+    var c = DIR_C[cle] || DIR_C.neutre;
+    return '<div class="rounded-xl p-4" style="background:' + c.fond + ';">' +
+      '<p class="text-[11px] font-semibold uppercase tracking-wide" style="color:' + c.texte + ';opacity:0.8;">' + label + '</p>' +
+      '<p class="text-2xl font-bold mt-1" style="color:' + c.texte + ';">' + valeur + '</p>' +
+      '<p class="text-[11px] mt-0.5" style="color:' + c.texte + ';opacity:0.75;">' + sous + '</p>' +
     '</div>';
   }
 
-  return '<div class="pt-2">' +
-    '<div class="flex flex-wrap items-center justify-between gap-3 mb-3">' +
-      '<div>' +
-        '<h3 class="text-lg font-bold text-neutral-900 flex items-center gap-2 flex-wrap">Tunnel commercial ' + dirModeBadge('activite') + '</h3>' +
-        '<p class="text-xs text-neutral-500">Chaque étape compte les actions datées sur la période : leads créés, appels passés, bilans posés (jour de la prise de RDV), cures vendues · ' + b.label + '</p>' +
+  return {
+    sous: 'Ce qui a été signé en centre · ventes de la période : ' + b.label.toLowerCase(),
+    resume: dirResume(dirEuro(periode.ca), 'CA de la période', 'argent'),
+    html:
+      '<div class="grid grid-cols-2 md:grid-cols-4 gap-3 pt-1">' +
+        caCard('CA de la période', dirEuro(periode.ca), periode.fiches + ' fiches · cures + bilans seuls − avoirs', 'argent') +
+        caCard('Cures vendues', periode.cures + ' · ' + dirEuro(periode.caCures), 'Les 9 colonnes de cure, renouvellements compris', 'cure') +
+        caCard('Bilans seuls', periode.bilans + ' · ' + dirEuro(periode.caBilans), 'Venues sans prise de cure', 'bilan') +
+        caCard('Avoirs déduits', periode.avoirs > 0 ? '− ' + dirEuro(periode.avoirs) : '—', 'Remboursements retirés du CA', periode.avoirs > 0 ? 'alerte' : 'neutre') +
       '</div>' +
-    '</div>' +
-    '<div class="bg-white rounded-xl border border-neutral-200 p-4 space-y-2">' + rows + '</div>' +
-    '<div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2.5 mt-3">' +
-      tauxCard2('Taux de réponse', dirPct(f.repondus, f.appeles), 'Répondu / appelés') +
-      tauxCard2('Placement bilan', dirPct(f.bilansPlaces, f.repondus), 'Bilans / répondus') +
-      tauxCard2('Placement global', dirPct(f.bilansPlaces, f.leads), 'Bilans / leads') +
-      tauxCard2('Présence bilan', dirPct(f.bilansRealises, f.bilansPlaces), 'Réalisés / placés') +
-      tauxCard2('Annulation', dirPct(f.bilansAnnules, f.bilansPlaces), 'Annulés / placés') +
-      tauxCard2('Transfo centre', dirPct(f.cures, f.bilansRealises), 'Cures / réalisés') +
-      tauxCard2('Lead → Cure', dirPct(f.cures, f.leads), f.ca.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 })) +
-    '</div>' +
-  '</div>';
+      '<p class="text-[11px] text-neutral-400 mt-2.5">Depuis le début : ' + dirEuro(global.ca) + ' (' + global.cures + ' cures · ' + dirEuro(global.caBilans) + ' de bilans seuls · − ' + dirEuro(global.avoirs) + ' d\'avoirs).<br>' +
+        'Même formule et même date de vente que le Dashboard CA et MA HQ : les trois doivent afficher le même chiffre sur la même période.</p>'
+  };
 }
+
+/* ---- Centres -------------------------------------------------------------- */
+// Une barre derrière le chiffre : comparer six centres sur une colonne de
+// nombres demande un effort, la même chose en longueurs se lit d'un coup d'œil.
+function dirBarreCellule(valeur, max, cle, texte) {
+  var c = DIR_C[cle] || DIR_C.neutre;
+  var w = max > 0 ? Math.max(2, Math.round(valeur / max * 100)) : 0;
+  return '<td class="px-3 py-2 text-right">' +
+    '<span class="text-sm font-semibold text-neutral-900">' + texte + '</span>' +
+    '<span class="block h-1 rounded-full mt-1 ml-auto" style="width:64px;background:' + c.fond + ';">' +
+      '<span class="block h-full rounded-full" style="width:' + w + '%;background:' + c.fort + ';"></span>' +
+    '</span>' +
+  '</td>';
+}
+
+function renderDirCentresSection() {
+  var cohort = dirPopulation({ ignoreCentre: true });
+  var centres = Array.from(new Set(state.prospects.map(function (p) { return p.centre; }).filter(Boolean))).sort();
+  var b = dirPeriodeBounds();
+
+  var lignes = centres.map(function (c) { return { nom: c, s: dirStats(cohort.filter(function (p) { return p.centre === c; })) }; });
+  var maxLeads = Math.max.apply(null, [1].concat(lignes.map(function (l) { return l.s.leads; })));
+  var maxCa = Math.max.apply(null, [1].concat(lignes.map(function (l) { return l.s.ca; })));
+  var totalCa = lignes.reduce(function (a, l) { return a + l.s.ca; }, 0);
+
+  var head = '<tr class="text-[11px] text-neutral-500 uppercase">' +
+    ['Centre', 'Leads', 'Répondus', 'Bilans placés', 'Réalisés', 'Annulés', 'No-show', 'Cures', 'CA', 'Conv. centre'].map(function (h, i) {
+      return '<th class="px-3 py-2 ' + (i === 0 ? 'text-left' : 'text-right') + ' font-semibold">' + h + '</th>';
+    }).join('') + '</tr>';
+
+  var rows = lignes.map(function (l) {
+    var s = l.s;
+    var cen = getCentre(l.nom);
+    return '<tr class="border-t border-neutral-100 text-sm hover:bg-neutral-50">' +
+      '<td class="px-3 py-2 font-medium text-neutral-900 whitespace-nowrap">' +
+        (cen ? '<span class="inline-block w-2 h-2 rounded-full mr-2 align-middle" style="background:' + cen.color + ';"></span>' : '') +
+        escapeHtml(l.nom) + '</td>' +
+      dirBarreCellule(s.leads, maxLeads, 'lead', String(s.leads)) +
+      ['repondus', 'bilansPlaces', 'bilansRealises', 'bilansAnnules', 'noShow', 'cures'].map(function (k) {
+        var cle = k === 'repondus' ? 'contact' : k === 'cures' ? 'cure' : (k === 'bilansAnnules' || k === 'noShow') ? 'alerte' : 'bilan';
+        var v = s[k];
+        return '<td class="px-3 py-2 text-right ' + (v ? 'text-neutral-800 font-medium' : 'text-neutral-300') + '"' +
+          (v ? ' style="color:' + dirEncre(cle) + ';"' : '') + '>' + v + '</td>';
+      }).join('') +
+      dirBarreCellule(s.ca, maxCa, 'argent', dirEuro(s.ca)) +
+      '<td class="px-3 py-2 text-right font-bold" style="color:' + dirEncre('cure') + ';">' + dirPct(s.cures, s.bilansRealises) + '</td>' +
+    '</tr>';
+  }).join('');
+
+  return {
+    sous: 'Comparatif des centres · activité ' + b.label.toLowerCase() + (state.dirCommercial ? ' · commerciale : ' + escapeHtml(state.dirCommercial) : ''),
+    resume: dirResume(dirEuro(totalCa), 'CA fiches', 'argent'),
+    html: '<div class="overflow-x-auto -mx-4 px-4"><table class="w-full min-w-[800px]">' +
+      '<thead class="bg-neutral-50">' + head + '</thead><tbody>' + rows + '</tbody></table></div>'
+  };
+}
+
+function renderDirRaisonsSection() {
+  var cohort = dirPopulation({ ignoreCentre: true });
+  var b = dirPeriodeBounds();
+  var raisons = {};
+  var total = 0;
+  cohort.forEach(function (p) {
+    if (!p.raisonAnnulation) return;
+    if (!dirInPeriode(p.bilanLe || p.dateBilanPlace, b)) return;
+    raisons[p.raisonAnnulation] = (raisons[p.raisonAnnulation] || 0) + 1; total++;
+  });
+  var top = Object.entries(raisons).sort(function (a, bb) { return bb[1] - a[1]; }).slice(0, 6);
+  var html = total === 0
+    ? '<p class="text-xs text-neutral-400 pt-2">Aucune raison saisie sur la période (nouveau champ — les données arrivent au fil des annulations)</p>'
+    : '<div class="space-y-1.5 pt-1">' + top.map(function (r) {
+        var pct = Math.round(r[1] / total * 100);
+        return '<div class="flex items-center gap-2 text-xs">' +
+          '<div class="w-44 truncate text-neutral-700">' + escapeHtml(r[0]) + '</div>' +
+          '<div class="flex-1 h-4 rounded overflow-hidden" style="background:' + DIR_C.alerte.fond + ';">' +
+            '<div class="h-full rounded" style="width:' + Math.max(pct, 3) + '%;background:' + DIR_C.alerte.fort + ';"></div></div>' +
+          '<div class="w-16 text-right font-semibold text-neutral-900">' + pct + '% · ' + r[1] + '</div>' +
+        '</div>';
+      }).join('') + '</div>';
+  return { sous: 'Pourquoi les bilans tombent · ' + b.label.toLowerCase(), resume: dirResume(total, 'annulations', total ? 'alerte' : 'neutre'), html: html };
+}
+
+/* ---- Équipe commerciale --------------------------------------------------- */
+function renderDirEquipeSection() {
+  var cohort = dirPopulation({ ignoreCommercial: true });
+  var b = dirPeriodeBounds();
+  var equipe = cohort.filter(function (p) { return DIR_EQUIPE.includes(p.commercial); });
+  var se = dirStats(equipe);
+
+  function ligneCommerciale(nom, list, bold) {
+    var s = dirStats(list);
+    var pasRepondu = s.appeles - s.repondus;
+    return '<tr class="border-t border-neutral-100 text-sm ' + (bold ? 'bg-neutral-50 font-semibold' : 'hover:bg-neutral-50') + '">' +
+      '<td class="px-3 py-2 ' + (bold ? 'font-bold' : 'font-medium') + ' text-neutral-900 whitespace-nowrap">' + escapeHtml(nom) + '</td>' +
+      [[s.leads, 'lead'], [s.calendly, 'lead'], [s.repondus, 'contact'], [pasRepondu, 'alerte'],
+       [s.bilansPlaces, 'bilan'], [s.bilansAnnules, 'alerte'], [s.cures, 'cure']].map(function (x) {
+        return '<td class="px-3 py-2 text-right ' + (x[0] ? 'font-medium' : 'text-neutral-300') + '"' +
+          (x[0] ? ' style="color:' + dirEncre(x[1]) + ';"' : '') + '>' + x[0] + '</td>';
+      }).join('') +
+      '<td class="px-3 py-2 text-right text-neutral-700">' + dirPct(s.repondus, s.appeles) + '</td>' +
+      '<td class="px-3 py-2 text-right text-neutral-700">' + dirPct(s.bilansPlaces, s.repondus) + '</td>' +
+      '<td class="px-3 py-2 text-right font-bold" style="color:' + dirEncre('cure') + ';">' + dirPct(s.cures, s.leads) + '</td>' +
+    '</tr>';
+  }
+
+  var head = '<tr class="text-[11px] text-neutral-500 uppercase">' +
+    ['Commerciale', 'Leads', 'Calendly', 'Répondus', 'Pas répondu', 'Bilans placés', 'Annulés', 'Cures', 'Tx réponse', 'Tx placement', 'Lead → Cure'].map(function (h, i) {
+      return '<th class="px-3 py-2 ' + (i === 0 ? 'text-left' : 'text-right') + ' font-semibold">' + h + '</th>';
+    }).join('') + '</tr>';
+
+  var bureau = cohort.filter(function (p) { return !DIR_EQUIPE.includes(p.commercial); });
+  var rows = ligneCommerciale('Total équipe', equipe, true) +
+    DIR_EQUIPE.map(function (c) { return ligneCommerciale(c, cohort.filter(function (p) { return p.commercial === c; }), false); }).join('') +
+    ligneCommerciale('Bureau / autres', bureau, false);
+
+  return {
+    sous: 'Résultat commun des 3 commerciales + détail · activité ' + b.label.toLowerCase() + (state.dirCentre ? ' · centre : ' + escapeHtml(state.dirCentre) : ''),
+    resume: dirResume(se.cures, 'cures équipe', 'cure'),
+    html:
+      '<div class="rounded-xl p-4 text-white mt-1" style="background:linear-gradient(135deg,#171717,#404040);">' +
+        '<p class="text-[11px] font-semibold uppercase tracking-wide opacity-70 mb-3">Performance équipe (Alex · Marie · Leslie)</p>' +
+        '<div class="grid grid-cols-3 md:grid-cols-5 gap-3 mb-3">' +
+          [[se.leads, 'Leads attribués'], [se.repondus, 'Ont répondu'], [se.bilansPlaces, 'Bilans placés'],
+           [se.bilansAnnules, 'Bilans annulés'], [se.cures, 'Cures vendues']].map(function (x) {
+            return '<div class="text-center"><p class="text-2xl font-bold">' + x[0] + '</p><p class="text-[10px] opacity-70">' + x[1] + '</p></div>';
+          }).join('') +
+        '</div>' +
+        '<div class="grid grid-cols-3 md:grid-cols-5 gap-3 pt-3 border-t border-white/15">' +
+          [[dirPct(se.repondus, se.appeles), 'Taux de réponse'], [dirPct(se.bilansPlaces, se.repondus), 'Répondu → Bilan'],
+           [dirPct(se.bilansRealises, se.bilansPlaces), 'Présence bilan'], [dirPct(se.cures, se.bilansRealises), 'Bilan → Cure'],
+           [dirPct(se.cures, se.leads), 'Lead → Cure']].map(function (x) {
+            return '<div class="text-center"><p class="text-lg font-bold">' + x[0] + '</p><p class="text-[10px] opacity-70">' + x[1] + '</p></div>';
+          }).join('') +
+        '</div>' +
+      '</div>' +
+      '<div class="overflow-x-auto -mx-4 px-4 mt-3"><table class="w-full min-w-[880px]">' +
+        '<thead class="bg-neutral-50">' + head + '</thead><tbody>' + rows + '</tbody></table></div>'
+  };
+}
+
+/* ---- Thérapeutes en centre ------------------------------------------------ */
+function renderDirTherapeutesSection() {
+  var b = dirPeriodeBounds();
+  var list = dirTherapeutesStats();
+  var orph = list.orphelines;
+  var tot = { appels: 0, essais2: 0, jointes: 0, messages: 0, bilansPlaces: 0, clientes: 0, cures: 0, ca: 0 };
+  list.forEach(function (t) {
+    ['appels', 'essais2', 'jointes', 'messages', 'bilansPlaces', 'clientes', 'cures', 'ca'].forEach(function (k) { tot[k] += t[k]; });
+  });
+  tot.clientes += orph.clientes; tot.cures += orph.cures; tot.ca += orph.ca;
+
+  var sous = 'Au téléphone depuis l\'espace d\'appels, et en centre depuis CRM News · activité ' + b.label.toLowerCase() +
+    (state.dirCentre ? ' · centre : ' + escapeHtml(state.dirCentre) : '');
+  var resume = dirResume(dirEuro(tot.ca), 'CA des cures', 'argent');
+
+  if (!list.length && !orph.clientes) {
+    return { sous: sous, resume: resume, html: '<p class="text-sm text-neutral-600 pt-2">Aucune activité de thérapeute sur cette période. Les appels remontent dès qu\'une thérapeute en enregistre un depuis son espace d\'appels, les cures dès qu\'une fiche cliente est créée dans CRM News.</p>' };
+  }
+
+  var colonnes = [
+    { h: 'Appels', k: 'appels' },
+    { h: '2e essais', k: 'essais2' },
+    { h: 'Jointes', k: 'jointes' },
+    { h: 'Messages', k: 'messages' },
+    { h: 'Fiches', k: 'nbFiches' },
+    { h: 'Bilans placés', k: 'bilansPlaces' },
+  ];
+
+  var head =
+    '<tr class="text-[10px] uppercase tracking-wide">' +
+      '<th class="px-3 py-1.5"></th><th class="px-3 py-1.5"></th>' +
+      '<th colspan="7" class="px-3 py-1.5 text-center font-bold border-l border-neutral-200" style="color:' + DIR_C.lead.texte + ';background:' + DIR_C.lead.fond + ';">Au téléphone</th>' +
+      '<th colspan="4" class="px-3 py-1.5 text-center font-bold border-l border-neutral-200" style="color:' + DIR_C.cure.texte + ';background:' + DIR_C.cure.fond + ';">En centre</th>' +
+      '<th class="px-3 py-1.5 border-l border-neutral-200"></th>' +
+    '</tr>' +
+    '<tr class="text-[11px] text-neutral-500 uppercase">' +
+      '<th class="px-3 py-2 text-left font-semibold">Thérapeute</th>' +
+      '<th class="px-3 py-2 text-left font-semibold">Centre</th>' +
+      colonnes.map(function (c, i) {
+        return '<th class="px-3 py-2 text-right font-semibold' + (i === 0 ? ' border-l border-neutral-200' : '') + '">' + c.h + '</th>';
+      }).join('') +
+      '<th class="px-3 py-2 text-right font-semibold">Tx réponse</th>' +
+      '<th class="px-3 py-2 text-right font-semibold border-l border-neutral-200">Clientes venues</th>' +
+      '<th class="px-3 py-2 text-right font-semibold">Cures</th>' +
+      '<th class="px-3 py-2 text-right font-semibold">CA</th>' +
+      '<th class="px-3 py-2 text-right font-semibold">Closing</th>' +
+      '<th class="px-3 py-2 text-right font-semibold border-l border-neutral-200">Dernier appel</th>' +
+    '</tr>';
+
+  var rows = list.map(function (t, idx) {
+    t.nbFiches = t.fiches.length;
+    var centre = getCentre(t.centre);
+    // Le bureau vient tenir un centre quand une thérapeute manque : son travail
+    // ne tient pas dans une seule pastille.
+    var tousCentres = Object.keys(t.centres).sort(function (x, y) { return t.centres[y] - t.centres[x]; });
+    var cleFiches = t.fiches.length ? dirRegisterList('th_f_' + idx, 'Fiches travaillées par ' + escapeHtml(t.nom), t.fiches) : '';
+    var cleBilans = t.bilans.length ? dirRegisterList('th_b_' + idx, 'Bilans placés après un appel de ' + escapeHtml(t.nom), t.bilans) : '';
+    var derniere = t.derniere
+      ? '<span title="' + escapeHtml(formatDateTimeShort(t.derniere)) + '">' + escapeHtml(formatRelative(t.derniere)) + '</span>'
+      : '<span class="text-neutral-300">—</span>';
+    return '<tr class="border-t border-neutral-100 text-sm hover:bg-neutral-50">' +
+      '<td class="px-3 py-2 font-semibold text-neutral-900' + (cleFiches ? ' cursor-pointer hover:underline" data-dir-list="' + cleFiches + '"' : '"') + '>' + escapeHtml(t.nom) + '</td>' +
+      '<td class="px-3 py-2 whitespace-nowrap">' + (centre
+        ? '<span class="text-[10px] font-medium px-1.5 py-0.5 rounded whitespace-nowrap" style="background:' + centre.bg + ';color:' + centre.text + ';">' + escapeHtml(centre.short) + '</span>'
+          + (tousCentres.length > 1 ? '<span class="text-[10px] text-neutral-400 ml-1" title="Travaille aussi : ' + escapeHtml(tousCentres.slice(1).join(', ')) + '">+' + (tousCentres.length - 1) + '</span>' : '')
+        : '<span class="text-neutral-300">—</span>') + '</td>' +
+      colonnes.map(function (c, i) {
+        var v = t[c.k];
+        var cle = c.k === 'bilansPlaces' ? cleBilans : (c.k === 'nbFiches' ? cleFiches : '');
+        var couleur = c.k === 'bilansPlaces' ? dirEncre('bilan') : c.k === 'jointes' ? dirEncre('contact') : '';
+        return '<td class="px-3 py-2 text-right ' + (v ? 'text-neutral-700 font-medium' : 'text-neutral-300') +
+          (i === 0 ? ' border-l border-neutral-100' : '') +
+          (cle && v ? ' cursor-pointer hover:underline" data-dir-list="' + cle + '"' : '"') +
+          (v && couleur ? ' style="color:' + couleur + ';"' : '') + '>' + v + '</td>';
+      }).join('') +
+      '<td class="px-3 py-2 text-right text-neutral-700">' + dirPct(t.jointes, t.appels) + '</td>' +
+      '<td class="px-3 py-2 text-right border-l border-neutral-100 ' + (t.clientes ? 'text-neutral-700' : 'text-neutral-300') + '">' + t.clientes + '</td>' +
+      '<td class="px-3 py-2 text-right ' + (t.cures ? 'font-medium' : 'text-neutral-300') + '"' +
+        (t.cures ? ' style="color:' + dirEncre('cure') + ';"' : '') +
+        (t.deduites ? ' title="dont ' + t.deduites + ' rattachée(s) à elle par son dernier appel, CRM News ne nommant pas de thérapeute"' : '') +
+        '>' + t.cures + (t.deduites ? ' <span class="text-neutral-400">°</span>' : '') + '</td>' +
+      '<td class="px-3 py-2 text-right font-semibold ' + (t.ca ? 'text-neutral-900' : 'text-neutral-300') + '">' + dirEuro(t.ca) + '</td>' +
+      '<td class="px-3 py-2 text-right font-bold" style="color:' + dirEncre('cure') + ';">' + dirPct(t.cures, t.clientes) + '</td>' +
+      '<td class="px-3 py-2 text-right text-xs text-neutral-500 border-l border-neutral-100">' + derniere + '</td>' +
+    '</tr>';
+  }).join('');
+
+  if (orph.clientes) {
+    rows += '<tr class="border-t border-neutral-200 text-sm" style="background:#FAFAF9;">' +
+      '<td class="px-3 py-2 font-medium text-neutral-500 italic" title="Fiches clientes de CRM News sans thérapeute, et qu\'aucun appel ne permet de rattacher">Non attribuée</td>' +
+      '<td class="px-3 py-2 text-neutral-300">—</td>' +
+      '<td class="px-3 py-2 text-right text-neutral-300 border-l border-neutral-100">—</td>' +
+      '<td class="px-3 py-2 text-right text-neutral-300">—</td>' +
+      '<td class="px-3 py-2 text-right text-neutral-300">—</td>' +
+      '<td class="px-3 py-2 text-right text-neutral-300">—</td>' +
+      '<td class="px-3 py-2 text-right text-neutral-300">—</td>' +
+      '<td class="px-3 py-2 text-right text-neutral-300">—</td>' +
+      '<td class="px-3 py-2 text-right text-neutral-300">—</td>' +
+      '<td class="px-3 py-2 text-right text-neutral-600 border-l border-neutral-100">' + orph.clientes + '</td>' +
+      '<td class="px-3 py-2 text-right text-neutral-600">' + orph.cures + '</td>' +
+      '<td class="px-3 py-2 text-right font-semibold text-neutral-700">' + dirEuro(orph.ca) + '</td>' +
+      '<td class="px-3 py-2 text-right text-neutral-300">—</td>' +
+      '<td class="px-3 py-2 text-right text-neutral-300 border-l border-neutral-100">—</td>' +
+    '</tr>';
+  }
+
+  var avertissementCRM = state.dirDataStatus.clients !== 'ok'
+    ? '<p class="text-[11px] mt-2" style="color:' + dirEncre('alerte') + ';">⚠️ CRM News n\'est pas chargé : les colonnes « En centre » restent à zéro. Seule la partie téléphone est fiable pour l\'instant.</p>'
+    : '';
+
+  return {
+    sous: sous,
+    resume: resume,
+    html:
+      '<div class="rounded-xl p-4 text-white mt-1" style="background:linear-gradient(135deg,#27500A,#639922);">' +
+        '<p class="text-[11px] font-semibold uppercase tracking-wide opacity-80 mb-3">' + list.length + ' thérapeute' + (list.length > 1 ? 's' : '') + ' active' + (list.length > 1 ? 's' : '') + ' sur la période</p>' +
+        '<div class="grid grid-cols-3 md:grid-cols-6 gap-3">' +
+          [[tot.appels, 'Appels passés'], [tot.jointes, 'Personnes jointes'], [dirPct(tot.jointes, tot.appels), 'Taux de réponse'],
+           [tot.bilansPlaces, 'Bilans placés'], [tot.cures, 'Cures vendues'], [dirEuro(tot.ca), 'CA des cures']].map(function (x) {
+            return '<div class="text-center"><p class="text-2xl font-bold">' + x[0] + '</p><p class="text-[10px] opacity-80">' + x[1] + '</p></div>';
+          }).join('') +
+        '</div>' +
+      '</div>' +
+      '<div class="overflow-x-auto -mx-4 px-4 mt-3"><table class="w-full min-w-[1100px]">' +
+        '<thead class="bg-neutral-50">' + head + '</thead><tbody>' + rows + '</tbody></table></div>' +
+      '<p class="text-[11px] text-neutral-400 mt-2">Téléphone : chaque appel enregistré dans l\'espace d\'appels compte pour la thérapeute qui l\'a signé. Un bilan placé est attribué à la thérapeute du dernier appel de la fiche. Les fiches parties à l\'archive ne portent pas le nom de la thérapeute : leurs appels n\'apparaissent pas ici.<br>En centre : fiches clientes créées dans CRM News sur la période — « Clientes venues » compte tout le monde, « Cures » celles qui ont pris une cure. Quand CRM News ne nomme pas de thérapeute, la cliente est rattachée à celle de son dernier appel (chiffre suivi d\'un °) ; si aucun appel ne permet de la rattacher, elle tombe dans « Non attribuée ». Le filtre commerciale ne s\'applique pas à cette section.</p>' +
+      avertissementCRM
+  };
+}
+
+function renderDirPrimesSection() {
+  var list = dirTherapeutesStats();
+  var total = list.primes.brute - list.primes.reprise;
+  return {
+    sous: '2 % du HT de la 1re cure, si la même thérapeute a placé le bilan puis vendu la cure',
+    resume: dirResume(primeEuro(total), 'à verser', 'cure'),
+    html: renderDirPrimesBloc(list)
+  };
+}
+
+/* ---- Acquisition + téléphone ---------------------------------------------
+ * Une seule passe sur la cohorte, quatre blocs en sortie. */
+function renderDirAcquisitionSection() {
+  var cohort = dirPopulation({});
+  var b = dirPeriodeBounds();
+
+  // --- Canaux ---
+  var sources = Array.from(new Set(cohort.map(function (p) { return p.source || 'Non renseignée'; })));
+  var lignes = sources.map(function (srcName) {
+    return { src: srcName, s: dirStats(cohort.filter(function (p) { return (p.source || 'Non renseignée') === srcName; })) };
+  }).sort(function (a, bb) { return bb.s.leads - a.s.leads; });
+  // Les canaux à zéro lead sur la période n'apprennent rien : on les compte,
+  // on ne les déroule pas. C'est ce qui noyait le tableau.
+  var actifs = lignes.filter(function (r) { return r.s.leads > 0; });
+  var muets = lignes.length - actifs.length;
+  var maxLeads = Math.max.apply(null, [1].concat(actifs.map(function (r) { return r.s.leads; })));
+
+  var head = '<tr class="text-[11px] text-neutral-500 uppercase">' +
+    ['Canal', 'Leads', 'Réponse', 'Bilans', 'Présence', 'Cures', 'Lead → Cure'].map(function (h, i) {
+      return '<th class="px-3 py-2 ' + (i === 0 ? 'text-left' : 'text-right') + ' font-semibold">' + h + '</th>';
+    }).join('') + '</tr>';
+
+  var tableRows = actifs.map(function (r) {
+    return '<tr class="border-t border-neutral-100 text-sm hover:bg-neutral-50">' +
+      '<td class="px-3 py-2 font-medium text-neutral-900 whitespace-nowrap">' + escapeHtml(r.src) + '</td>' +
+      dirBarreCellule(r.s.leads, maxLeads, 'lead', String(r.s.leads)) +
+      '<td class="px-3 py-2 text-right text-neutral-700">' + dirPct(r.s.repondus, r.s.appeles) + '</td>' +
+      '<td class="px-3 py-2 text-right ' + (r.s.bilansPlaces ? 'font-medium' : 'text-neutral-300') + '"' +
+        (r.s.bilansPlaces ? ' style="color:' + dirEncre('bilan') + ';"' : '') + '>' + r.s.bilansPlaces + '</td>' +
+      '<td class="px-3 py-2 text-right text-neutral-700">' + dirPct(r.s.bilansRealises, r.s.bilansPlaces) + '</td>' +
+      '<td class="px-3 py-2 text-right ' + (r.s.cures ? 'font-medium' : 'text-neutral-300') + '"' +
+        (r.s.cures ? ' style="color:' + dirEncre('cure') + ';"' : '') + '>' + r.s.cures + '</td>' +
+      '<td class="px-3 py-2 text-right font-bold" style="color:' + dirEncre('cure') + ';">' + dirPct(r.s.cures, r.s.leads) + '</td>' +
+    '</tr>';
+  }).join('');
+
+  // --- Performance téléphonique ---
+  var delais = [];
+  var tentatives = { 1: 0, 2: 0, 3: 0 };
+  var appel1Total = 0, appel1Repondu = 0;
+  var relancesSansR1 = 0, relancesConverties = 0;
+  var tranches = {};
+  for (var h = 9; h <= 18; h++) tranches[h] = { total: 0, ok: 0 };
+
+  cohort.forEach(function (p) {
+    // Seuls les appels DATÉS dans la période comptent (logique activité)
+    if (p.appel1 && dirInPeriode(p.appel1, b)) {
+      if (p.creation) {
+        var dm = (new Date(p.appel1) - new Date(p.creation)) / 60000;
+        if (dm >= 0 && dm < 60 * 24 * 30) delais.push(dm);
+      }
+      appel1Total++; if (p.repondu1) appel1Repondu++;
+    }
+    if (p.repondu1 && p.appel1 && dirInPeriode(p.appel1, b)) tentatives[1]++;
+    else if (p.repondu2 && p.appel2 && dirInPeriode(p.appel2, b)) tentatives[2]++;
+    else if (p.repondu3 && p.appel3 && dirInPeriode(p.appel3, b)) tentatives[3]++;
+    if (p.appel2 && !p.repondu1 && dirInPeriode(p.appel2, b)) { relancesSansR1++; if (p.repondu2 || p.repondu3) relancesConverties++; }
+    [[p.appel1, p.repondu1], [p.appel2, p.repondu2], [p.appel3, p.repondu3]].forEach(function (c) {
+      if (!c[0] || !dirInPeriode(c[0], b)) return;
+      var hh = new Date(c[0]).getHours();
+      if (tranches[hh]) { tranches[hh].total++; if (c[1]) tranches[hh].ok++; }
+    });
+  });
+
+  delais.sort(function (a, bb) { return a - bb; });
+  function fmtDelai(min) {
+    if (min == null) return '—';
+    if (min < 60) return Math.round(min) + ' min';
+    if (min < 1440) return Math.floor(min / 60) + ' h ' + String(Math.round(min % 60)).padStart(2, '0');
+    return (min / 1440).toFixed(1) + ' j';
+  }
+  var medDelai = delais.length ? delais[Math.floor(delais.length / 2)] : null;
+  var moyDelai = delais.length ? delais.reduce(function (a, bb) { return a + bb; }, 0) / delais.length : null;
+  var totalTent = tentatives[1] + tentatives[2] + tentatives[3];
+
+  function phoneCard(label, val, sous, cle) {
+    var c = DIR_C[cle] || DIR_C.neutre;
+    return '<div class="rounded-xl p-3.5 text-center" style="background:' + c.fond + ';">' +
+      '<p class="text-xl font-bold" style="color:' + c.texte + ';">' + val + '</p>' +
+      '<p class="text-[11px] font-semibold mt-0.5" style="color:' + c.texte + ';opacity:0.85;">' + label + '</p>' +
+      '<p class="text-[10px] mt-0.5" style="color:' + c.texte + ';opacity:0.6;">' + sous + '</p>' +
+    '</div>';
+  }
+
+  // --- Heures d'appel ---
+  var meilleure = null;
+  Object.keys(tranches).forEach(function (hh) {
+    var t = tranches[hh];
+    if (t.total >= 3) { var pct = t.ok / t.total; if (!meilleure || pct > meilleure.pct) meilleure = { h: hh, pct: pct, total: t.total }; }
+  });
+  var tranchesHtml = Object.keys(tranches).map(function (hh) {
+    var t = tranches[hh];
+    var pct = t.total ? Math.round(t.ok / t.total * 100) : 0;
+    var top = meilleure && meilleure.h === hh;
+    return '<div class="flex flex-col items-center gap-1 flex-1">' +
+      '<div class="w-full h-24 rounded flex items-end overflow-hidden" style="background:' + DIR_C.neutre.fond + ';">' +
+        '<div class="w-full rounded-t" style="height:' + Math.max(pct, 2) + '%;background:' +
+          (t.total === 0 ? '#E5E5E5' : top ? DIR_C.contact.fort : DIR_C.lead.fort) + ';"></div>' +
+      '</div>' +
+      '<p class="text-[10px] font-bold ' + (top ? '' : 'text-neutral-800') + '"' + (top ? ' style="color:' + dirEncre('contact') + ';"' : '') + '>' + (t.total ? pct + '%' : '—') + '</p>' +
+      '<p class="text-[9px] text-neutral-400">' + hh + 'h · ' + t.total + '</p>' +
+    '</div>';
+  }).join('');
+
+  // --- Calendly ---
+  var cal = { prevus: 0, realises: 0, annules: 0, noshow: 0, bilans: 0 };
+  dirProspects().forEach(function (p) {
+    if (!p.rdvCalendly) return;
+    var rd = new Date(p.rdvCalendly);
+    if (b.start && rd < b.start) return;
+    if (b.end && rd >= b.end) return;
+    cal.prevus++;
+    if (p.statutRdvCalendly === 'Réalisé') cal.realises++;
+    if (p.statutRdvCalendly === 'Annulé') cal.annules++;
+    if (p.statutRdvCalendly === 'No-show') cal.noshow++;
+    if (p.dateBilanPlace || p.bilanLe) cal.bilans++;
+  });
+
+  var totalLeads = actifs.reduce(function (a, r) { return a + r.s.leads; }, 0);
+
+  return {
+    canaux: {
+      sous: 'Quels canaux apportent de vraies cures · activité ' + b.label.toLowerCase(),
+      resume: dirResume(totalLeads, 'leads', 'lead'),
+      html: '<div class="overflow-x-auto -mx-4 px-4"><table class="w-full min-w-[640px]">' +
+          '<thead class="bg-neutral-50">' + head + '</thead><tbody>' + tableRows + '</tbody></table></div>' +
+        (actifs.length === 0 ? '<p class="text-xs text-neutral-400 pt-3">Aucun lead sur la période.</p>' : '') +
+        (muets ? '<p class="text-[11px] text-neutral-400 mt-2">' + muets + ' canal' + (muets > 1 ? 'ux' : '') + ' sans aucun lead sur la période — masqué' + (muets > 1 ? 's' : '') + ' pour ne garder que ce qui tourne.</p>' : '')
+    },
+    telephone: {
+      sous: 'Vitesse de rappel et insistance · ' + b.label.toLowerCase(),
+      resume: dirResume(fmtDelai(medDelai), 'délai médian', 'contact'),
+      html: '<div class="grid grid-cols-2 md:grid-cols-4 gap-2.5 pt-1">' +
+        phoneCard('Délai lead → 1er appel', fmtDelai(medDelai), 'Médiane · moyenne ' + fmtDelai(moyDelai), 'lead') +
+        phoneCard('Tentatives avant réponse', totalTent ? Math.round(tentatives[1] / totalTent * 100) + '% / ' + Math.round(tentatives[2] / totalTent * 100) + '% / ' + Math.round(tentatives[3] / totalTent * 100) + '%' : '—', 'Au 1er / 2ème / 3ème appel', 'contact') +
+        phoneCard('Réponse au 1er appel', dirPct(appel1Repondu, appel1Total), appel1Repondu + ' sur ' + appel1Total, 'contact') +
+        phoneCard('Conversion après relance', dirPct(relancesConverties, relancesSansR1), relancesConverties + ' sur ' + relancesSansR1 + ' relancés', 'attente') +
+      '</div>'
+    },
+    heures: {
+      sous: meilleure ? 'Meilleure heure : ' + meilleure.h + ' h (' + Math.round(meilleure.pct * 100) + '% sur ' + meilleure.total + ' appels)' : 'Pas encore assez d\'appels pour désigner une heure',
+      resume: '',
+      html: '<div class="flex gap-1.5 pt-1">' + tranchesHtml + '</div>' +
+        '<p class="text-[10px] text-neutral-400 mt-2">Sous chaque barre : l\'heure et le nombre d\'appels passés. La barre verte est l\'heure qui répond le mieux (à partir de 3 appels).</p>'
+    },
+    calendly: {
+      sous: 'Les rendez-vous pris en ligne sur la période',
+      resume: dirResume(cal.prevus, 'prévus', 'lead'),
+      html: '<div class="grid grid-cols-2 md:grid-cols-5 gap-2 pt-1">' +
+          dirTuile('Prévus', cal.prevus, 'lead') +
+          dirTuile('Réalisés', cal.realises, 'contact') +
+          dirTuile('Annulés', cal.annules, 'alerte') +
+          dirTuile('No-show', cal.noshow, 'attente') +
+          dirTuile('Bilans obtenus', cal.bilans, 'bilan') +
+        '</div>' +
+        '<p class="text-[10px] text-neutral-400 mt-2">Réalisés / Annulés / No-show : d\'après le champ « Résultat du RDV Calendly » rempli par les commerciales</p>'
+    }
+  };
+}
+
+/* ---- Alertes du jour ------------------------------------------------------ */
+function renderDirAlertesSection() {
+  var now = new Date();
+  var ago1h = new Date(now.getTime() - 3600000);
+  var demain = new Date(now.getTime() + 24 * 3600000);
+  var d = dirGetDate();
+  var ps = dirProspects();
+  var statutsActifs = ['Nouveau', 'Réinscrit', 'Potentiel', 'R2', 'R3'];
+
+  var nonRappeles = ps.filter(function (p) {
+    return statutsActifs.includes(p.statut) && !p.appel1 && p.creation && new Date(p.creation) < ago1h;
+  }).sort(function (a, b) { return new Date(a.creation) - new Date(b.creation); });
+
+  var sansReponse3 = ps.filter(function (p) {
+    return statutsActifs.includes(p.statut) && p.appel1 && p.appel2 && p.appel3 && !p.repondu1 && !p.repondu2 && !p.repondu3;
+  });
+
+  var demainNonConfirmes = ps.filter(function (p) { return dirSameDay(p.bilanLe, demain) && !p.bilanConfirme; });
+  var annulesJour = ps.filter(function (p) { return p.statut === 'Bilan annulé' && dirSameDay(p.bilanLe, d); });
+
+  function itemProspect(p, extra) {
+    return '<button data-dir-open="' + p.id + '" class="w-full text-left flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-neutral-50 text-xs">' +
+      '<span class="font-medium text-neutral-900 truncate">' + escapeHtml(((p.prenom || '') + ' ' + (p.nom || '')).trim() || 'Sans nom') + '</span>' +
+      '<span class="text-neutral-500 shrink-0">' + extra + '</span>' +
+    '</button>';
+  }
+  // Le compteur ouvre la liste complète : plus besoin de deviner derrière « + 354 autres ».
+  function alerteCard(icon, titre, items, cle, cleListe, renderItem, vide) {
+    var c = DIR_C[cle];
+    var key = dirRegisterList(cleListe, titre, items);
+    var list = items.slice(0, 6).map(renderItem).join('');
+    return '<div class="rounded-xl border p-4" style="border-color:' + (items.length ? c.fort : '#E5E5E5') + ';background:' + (items.length ? c.fond : '#fff') + ';">' +
+      '<div class="flex items-center justify-between mb-2 gap-2">' +
+        '<h4 class="text-sm font-semibold text-neutral-900 flex items-center gap-2">' + icon + ' ' + titre + '</h4>' +
+        '<span class="text-sm font-bold px-2.5 py-0.5 rounded-full ' + (items.length ? 'cursor-pointer hover:opacity-80" data-dir-list="' + key + '"' : '"') +
+          ' style="background:' + (items.length ? c.fort : '#F5F5F5') + ';color:' + (items.length ? '#fff' : '#737373') + ';">' + items.length + '</span>' +
+      '</div>' +
+      (items.length === 0
+        ? '<p class="text-xs text-neutral-400">' + vide + '</p>'
+        : '<div class="space-y-1 rounded-lg bg-white/70 p-1">' + list +
+            (items.length > 6 ? '<button class="w-full text-[11px] font-semibold pt-1 pb-0.5 cursor-pointer hover:underline" data-dir-list="' + key + '" style="color:' + c.texte + ';">Voir les ' + items.length + ' fiches</button>' : '') +
+          '</div>') +
+    '</div>';
+  }
+
+  var html = '<div class="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">' +
+    alerteCard('⏱️', 'Leads non rappelés depuis + d\'1 h', nonRappeles, 'alerte', 'al_nonrap', function (p) {
+      var hs = Math.floor((now - new Date(p.creation)) / 3600000);
+      return itemProspect(p, (hs < 24 ? hs + ' h' : Math.floor(hs / 24) + ' j') + (p.centre ? ' · ' + escapeHtml(p.centre) : ''));
+    }, 'Tous les leads récents ont été appelés 👌') +
+    alerteCard('📵', 'Sans réponse après 3 tentatives', sansReponse3, 'attente', 'al_sansrep', function (p) {
+      return itemProspect(p, (p.centre ? escapeHtml(p.centre) : '') + (p.commercial ? ' · ' + escapeHtml(p.commercial) : ''));
+    }, 'Aucun prospect bloqué à 3 appels sans réponse') +
+    alerteCard('📅', 'Bilans de demain non confirmés', demainNonConfirmes, 'alerte', 'al_demain', function (p) {
+      var hr = p.bilanLe ? new Date(p.bilanLe).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : '';
+      return itemProspect(p, hr + (p.centre ? ' · ' + escapeHtml(p.centre) : ''));
+    }, 'Tous les bilans de demain sont confirmés ✅') +
+    alerteCard('🚫', 'Annulations du jour par raison', annulesJour, 'bilan', 'al_annul', function (p) {
+      return itemProspect(p, escapeHtml(p.raisonAnnulation || 'Raison non saisie'));
+    }, 'Aucune annulation sur le jour affiché') +
+  '</div>';
+
+  return {
+    sous: 'Le cockpit dit quoi faire, pas seulement ce qui s\'est passé',
+    resume: '',
+    html: html,
+    // Ce qui appelle une action tout de suite : le reste est informatif.
+    urgent: nonRappeles.length + demainNonConfirmes.length,
+    total: nonRappeles.length + sansReponse3.length + demainNonConfirmes.length + annulesJour.length,
+    apercu: [
+      { libelle: 'non rappelés > 1 h', n: nonRappeles.length, cle: 'alerte', key: 'al_nonrap' },
+      { libelle: 'sans réponse ×3', n: sansReponse3.length, cle: 'attente', key: 'al_sansrep' },
+      { libelle: 'bilans demain à confirmer', n: demainNonConfirmes.length, cle: 'alerte', key: 'al_demain' },
+      { libelle: 'annulations du jour', n: annulesJour.length, cle: 'bilan', key: 'al_annul' }
+    ]
+  };
+}
+
+/* ---- Le cockpit lui-même --------------------------------------------------
+ * On ne calcule que l'onglet affiché (plus les alertes, qui portent la
+ * pastille) : avant, les sept sections se recalculaient à chaque clic. */
+function renderDirection() {
+  dirListStore = {};
+  var container = document.getElementById('view-direction');
+  var d = dirGetDate();
+  var b = dirPeriodeBounds();
+  var dateLabel = b.label;
+  var dateInput = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+
+  var centres = Array.from(new Set(state.prospects.map(function (p) { return p.centre; }).filter(Boolean))).sort();
+  var commerciaux = COMMERCIAUX.map(function (c) { return c.value; });
+
+  var alertes = renderDirAlertesSection();
+
+  /* --- En-tête collant : titre, période, filtres, onglets --- */
+  var enTete =
+    '<div class="dir-sticky">' +
+      '<div class="flex flex-wrap items-center justify-between gap-3 pt-1">' +
+        '<div>' +
+          '<h2 class="text-xl font-bold text-neutral-900">Direction — Cockpit</h2>' +
+          '<p class="text-sm text-neutral-500">' + dateLabel.charAt(0).toUpperCase() + dateLabel.slice(1) + '</p>' +
+        '</div>' +
+        '<div class="flex flex-wrap items-center gap-2">' +
+          [['day', 'Jour'], ['7d', '7 jours'], ['month', 'Ce mois-ci'], ['lastmonth', 'Mois dernier'], ['all', 'Depuis le début'], ['custom', 'Personnalisée']].map(function (pp) {
+            var sel = state.dirPeriode === pp[0];
+            return '<button data-dir-periode="' + pp[0] + '" class="dir-periode-btn px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-all ' + (sel ? 'text-white border-transparent' : 'bg-white border-neutral-200 text-neutral-600 hover:border-neutral-300') + '" ' + (sel ? 'style="background:#171717;"' : '') + '>' + pp[1] + '</button>';
+          }).join('') +
+          (state.dirPeriode === 'day' ?
+            '<button id="dir-prev" class="w-8 h-8 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-50 flex items-center justify-center text-neutral-600">‹</button>' +
+            '<button id="dir-next" class="w-8 h-8 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-50 flex items-center justify-center text-neutral-600">›</button>' +
+            '<input id="dir-date" type="date" value="' + dateInput + '" class="px-2.5 py-1.5 text-sm border border-neutral-200 rounded-lg bg-white">'
+          : '') +
+          (state.dirPeriode === 'custom' ?
+            '<span class="text-xs text-neutral-500 font-medium">Du</span>' +
+            '<input id="dir-from" type="date" value="' + (state.dirFrom || '') + '" class="px-2.5 py-1.5 text-sm border border-neutral-200 rounded-lg bg-white">' +
+            '<span class="text-xs text-neutral-500 font-medium">au</span>' +
+            '<input id="dir-to" type="date" value="' + (state.dirTo || '') + '" class="px-2.5 py-1.5 text-sm border border-neutral-200 rounded-lg bg-white">'
+          : '') +
+          '<select id="dir-centre" class="px-2.5 py-1.5 text-sm border border-neutral-200 rounded-lg bg-white">' +
+            '<option value="">Tous les centres</option>' +
+            centres.map(function (c) { return '<option value="' + escapeHtml(c) + '" ' + (state.dirCentre === c ? 'selected' : '') + '>' + escapeHtml(c) + '</option>'; }).join('') +
+          '</select>' +
+          '<select id="dir-commercial" class="px-2.5 py-1.5 text-sm border border-neutral-200 rounded-lg bg-white">' +
+            '<option value="">Toutes les commerciales</option>' +
+            commerciaux.map(function (c) { return '<option value="' + escapeHtml(c) + '" ' + (state.dirCommercial === c ? 'selected' : '') + '>' + escapeHtml(c) + '</option>'; }).join('') +
+          '</select>' +
+        '</div>' +
+      '</div>' +
+      '<div class="mt-2.5">' + dirBarreOnglets({ alertes: alertes.urgent }) + '</div>' +
+      '<div class="h-2"></div>' +
+    '</div>';
+
+  /* --- Le contenu de l'onglet --- */
+  var corps = '';
+
+  if (state.dirOnglet === 'synthese') {
+    var m = computeDirPeriod();
+    var ca = dirCAPeriode();
+    var apercu = alertes.apercu.filter(function (a) { return a.n > 0; });
+    corps =
+      dirBandeau(m, ca) +
+      (apercu.length
+        ? '<div class="flex flex-wrap items-center gap-2 text-xs">' +
+            '<span class="font-semibold text-neutral-500">À traiter :</span>' +
+            apercu.map(function (a) {
+              var c = DIR_C[a.cle];
+              return '<button data-dir-list="' + a.key + '" class="px-2.5 py-1 rounded-full font-semibold" style="background:' + c.fond + ';color:' + c.texte + ';">' + a.n + ' ' + a.libelle + '</button>';
+            }).join('') +
+            '<button data-dir-onglet="alertes" class="text-neutral-500 underline underline-offset-2">tout voir</button>' +
+          '</div>'
+        : '<p class="text-xs" style="color:' + dirEncre('contact') + ';">Rien d\'urgent : aucun lead en retard, aucun bilan de demain à confirmer. 👌</p>') +
+      '<div class="grid grid-cols-2 md:grid-cols-5 gap-3">' +
+        dirKpi('Leads', m.leads, 'Nouveaux prospects', 'lead', dirRegisterList('d_leads', 'Leads de la période', m.lists.leads)) +
+        dirKpi('RDV Calendly', m.rdvPrevus, 'Prévus sur la période', 'lead', dirRegisterList('d_rdv', 'RDV Calendly de la période', m.lists.rdv)) +
+        dirKpi('Ont répondu', m.joints, 'Sur ' + m.appeles + ' appelés', 'contact', dirRegisterList('d_joints', 'Ont répondu (période)', m.lists.joints)) +
+        dirKpi('Bilans placés', m.bilansPlacesJour, 'Posés sur la période', 'bilan', dirRegisterList('d_bp', 'Bilans placés (période)', m.lists.bilansPlacesJour)) +
+        dirKpi('Cures vendues', m.cures, dirEuro(m.ca) + ' (fiches)', 'cure', dirRegisterList('d_cures', 'Cures vendues (période)', m.lists.cures)) +
+      '</div>' +
+      dirBloc('appels', 'État des appels', 'À appeler et Relances = stock global, en temps réel · le reste = période affichée', null,
+        '<div class="grid grid-cols-2 md:grid-cols-4 gap-2 pt-1">' +
+          dirTuile('À appeler', m.aAppeler, 'lead', dirRegisterList('d_aappeler', 'À appeler (jamais appelés)', m.lists.aAppeler)) +
+          dirTuile('Répondus', m.joints, 'contact', dirRegisterList('d_rep', 'Répondus (période)', m.lists.joints)) +
+          dirTuile('Pas répondu', m.appeles - m.joints, 'alerte', dirRegisterList('d_pasrep', 'Pas répondu (période)', m.lists.pasRepondu)) +
+          dirTuile('Relances', m.relances, 'attente', dirRegisterList('d_rel', 'Relances à faire', m.lists.relances)) +
+        '</div>',
+        dirResume(m.aAppeler, 'à appeler', m.aAppeler ? 'attente' : 'neutre')) +
+      dirBloc('bilans', 'Bilans de la période', 'Prévus, tenus, perdus · ' + b.label.toLowerCase(), null,
+        '<div class="grid grid-cols-2 md:grid-cols-4 gap-2 pt-1">' +
+          dirTuile('Prévus', m.bilansPrevus, 'lead', dirRegisterList('d_bprev', 'Bilans prévus (période)', m.lists.bilansPrevus)) +
+          dirTuile('Réalisés', m.bilansRealises, 'contact', dirRegisterList('d_breal', 'Bilans réalisés (période)', m.lists.bilansRealises)) +
+          dirTuile('Annulés', m.bilansAnnules, 'alerte', dirRegisterList('d_bann', 'Bilans annulés (période)', m.lists.bilansAnnules)) +
+          dirTuile('No-show', m.bilansNoShow, 'attente', dirRegisterList('d_bnoshow', 'No-show (période)', m.lists.bilansNoShow)) +
+        '</div>' +
+        '<p class="text-xs mt-3 flex items-center gap-2 flex-wrap">' +
+          '<span class="font-medium text-neutral-700">Bilans de demain :</span>' +
+          '<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold cursor-pointer" data-dir-list="' + dirRegisterList('d_dconf', 'Bilans de demain confirmés', m.lists.demainConf) + '" style="background:' + DIR_C.contact.fond + ';color:' + DIR_C.contact.texte + ';">' + m.demainConfirmes + ' confirmés</span>' +
+          '<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold cursor-pointer" data-dir-list="' + dirRegisterList('d_dnonconf', 'Bilans de demain NON confirmés', m.lists.demainNonConf) + '" style="background:' + (m.demainNonConfirmes > 0 ? DIR_C.alerte.fond + ';color:' + DIR_C.alerte.texte : DIR_C.neutre.fond + ';color:' + DIR_C.neutre.texte) + ';">' + m.demainNonConfirmes + ' non confirmés</span>' +
+        '</p>',
+        dirResume(m.bilansPrevus, 'prévus', 'bilan')) +
+      dirBloc('taux', 'Les taux de la période', 'Chaque taux porte la fraction dont il sort', null,
+        '<div class="grid grid-cols-2 md:grid-cols-5 gap-2.5 pt-1">' +
+          dirTaux('Taux de réponse', m.joints, m.appeles, 'contact') +
+          dirTaux('Répondu → Bilan', m.bilansPlacesJour, m.joints, 'bilan') +
+          dirTaux('Présence bilan', m.bilansRealises, m.bilansPrevus, 'bilan') +
+          dirTaux('Bilan → Cure', m.cures, m.bilansRealises, 'cure') +
+          '<div class="rounded-xl p-3.5 text-white flex flex-col justify-center" style="background:linear-gradient(135deg,#f267c0,#8B5CF6);">' +
+            '<p class="text-2xl font-bold">' + dirPct(m.cures, m.leads) + '</p>' +
+            '<p class="text-[11px] font-semibold mt-0.5 opacity-90">KPI ultime · Lead → Cure</p>' +
+            '<p class="text-[10px] opacity-75 mt-1">' + m.cures + ' / ' + m.leads + '</p>' +
+          '</div>' +
+        '</div>',
+        dirResume(dirPct(m.cures, m.leads), 'Lead → Cure', 'cure')) +
+      '<p class="text-[11px] text-neutral-400 pt-1">Code couleur : ' +
+        ['lead|leads et rendez-vous pris', 'contact|personnes jointes', 'bilan|bilans', 'cure|cures et CA', 'alerte|ce qui est perdu ou en retard'].map(function (x) {
+          var p = x.split('|');
+          return '<span class="inline-flex items-center gap-1 mr-3 whitespace-nowrap"><span style="display:inline-block;width:8px;height:8px;border-radius:9999px;background:' + DIR_C[p[0]].fort + ';"></span>' + p[1] + '</span>';
+        }).join('') + '</p>';
+  }
+
+  else if (state.dirOnglet === 'tunnel') {
+    var tun = renderDirTunnelSection();
+    var tt = renderDirTauxTunnelSection();
+    corps =
+      dirBloc('tunnel', 'Tunnel commercial', tun.sous, 'activite', tun.html, tun.resume) +
+      dirBloc('tauxtunnel', 'Les sept taux du tunnel', tt.sous, 'activite', tt.html, tt.resume);
+  }
+
+  else if (state.dirOnglet === 'argent') {
+    var sca = renderDirCAReelSection();
+    var sce = renderDirCentresSection();
+    var sra = renderDirRaisonsSection();
+    corps =
+      dirBloc('careel', 'CA réel (CRM News)', sca.sous, 'activite', sca.html, sca.resume) +
+      dirBloc('centres', 'Centres', sce.sous, 'activite', sce.html, sce.resume) +
+      dirBloc('raisons', 'Raisons d\'annulation', sra.sous, 'activite', sra.html, sra.resume);
+  }
+
+  else if (state.dirOnglet === 'equipes') {
+    var seq = renderDirEquipeSection();
+    var sth = renderDirTherapeutesSection();
+    var spr = renderDirPrimesSection();
+    corps =
+      dirBloc('equipe', 'Équipe commerciale', seq.sous, 'activite', seq.html, seq.resume) +
+      dirBloc('therapeutes', 'Thérapeutes en centre', sth.sous, 'activite', sth.html, sth.resume) +
+      dirBloc('primes', 'Primes des thérapeutes', spr.sous, 'activite', spr.html, spr.resume);
+  }
+
+  else if (state.dirOnglet === 'acquisition') {
+    var acq = renderDirAcquisitionSection();
+    corps =
+      dirBloc('canaux', 'Canaux d\'acquisition', acq.canaux.sous, 'activite', acq.canaux.html, acq.canaux.resume) +
+      dirBloc('telephone', 'Performance téléphonique', acq.telephone.sous, 'activite', acq.telephone.html, acq.telephone.resume) +
+      dirBloc('heures', 'Taux de réponse par heure d\'appel', acq.heures.sous, 'activite', acq.heures.html, acq.heures.resume) +
+      dirBloc('calendly', 'Calendly', acq.calendly.sous, 'activite', acq.calendly.html, acq.calendly.resume);
+  }
+
+  else {
+    corps = dirBloc('alertes', 'Alertes du jour', alertes.sous, 'live', alertes.html,
+      dirResume(alertes.total, 'fiches', alertes.total ? 'alerte' : 'neutre'));
+  }
+
+  var pied = '<p class="text-[11px] text-neutral-400 pt-1">' + dirModeBadge('activite') +
+    ' <span class="align-middle">— sauf mention contraire, chaque section compte ce qui a été FAIT sur la période : leads créés, appels passés, bilans posés, cures vendues — même si le prospect s\'est inscrit avant.</span>' +
+    ' <span class="align-middle">Sources : ✓ Prospects (' + state.prospects.length + ')' +
+      ' · ' + (state.dirDataStatus.archive === 'ok' ? '✓ Archive (' + state.archive.length + ')' : state.dirDataStatus.archive === 'err' ? '⚠️ Archive' : '⏳ Archive') +
+      ' · ' + (state.dirDataStatus.clients === 'ok' ? '✓ CRM News (' + state.clients.length + ')' : state.dirDataStatus.clients === 'noaccess' ? '⚠️ CRM News (accès clé à donner)' : state.dirDataStatus.clients === 'err' ? '⚠️ CRM News' : '⏳ CRM News') +
+      ' · <strong>build B1</strong></span></p>';
+
+  container.innerHTML = enTete + '<div class="space-y-3">' + corps + '</div>' + pied;
+
+  /* --- Handlers --- */
+  var elPrev = document.getElementById('dir-prev');
+  if (elPrev) elPrev.onclick = function () {
+    var nd = new Date(d.getTime() - 24 * 3600000);
+    state.dirDate = nd.getFullYear() + '-' + String(nd.getMonth() + 1).padStart(2, '0') + '-' + String(nd.getDate()).padStart(2, '0');
+    renderDirection();
+  };
+  var elNext = document.getElementById('dir-next');
+  if (elNext) elNext.onclick = function () {
+    var nd = new Date(d.getTime() + 24 * 3600000);
+    state.dirDate = nd.getFullYear() + '-' + String(nd.getMonth() + 1).padStart(2, '0') + '-' + String(nd.getDate()).padStart(2, '0');
+    renderDirection();
+  };
+  var elDate = document.getElementById('dir-date');
+  if (elDate) elDate.onchange = function (ev) { state.dirDate = ev.target.value || null; renderDirection(); };
+  var elFrom = document.getElementById('dir-from');
+  if (elFrom) elFrom.onchange = function (ev) { state.dirFrom = ev.target.value || null; renderDirection(); };
+  var elTo = document.getElementById('dir-to');
+  if (elTo) elTo.onchange = function (ev) { state.dirTo = ev.target.value || null; renderDirection(); };
+  document.getElementById('dir-centre').onchange = function (ev) { state.dirCentre = ev.target.value || null; renderDirection(); };
+  document.getElementById('dir-commercial').onchange = function (ev) { state.dirCommercial = ev.target.value || null; renderDirection(); };
+  document.querySelectorAll('.dir-periode-btn').forEach(function (btn) {
+    btn.onclick = function () {
+      var v = btn.getAttribute('data-dir-periode');
+      state.dirPeriode = v;
+      if (v === 'day') state.dirDate = null;
+      if (v === 'custom' && !state.dirFrom) {
+        var n = new Date();
+        state.dirFrom = n.getFullYear() + '-' + String(n.getMonth() + 1).padStart(2, '0') + '-01';
+        state.dirTo = n.getFullYear() + '-' + String(n.getMonth() + 1).padStart(2, '0') + '-' + String(n.getDate()).padStart(2, '0');
+      }
+      renderDirection();
+    };
+  });
+  container.querySelectorAll('[data-dir-onglet]').forEach(function (btn) {
+    btn.onclick = function () {
+      state.dirOnglet = btn.getAttribute('data-dir-onglet');
+      try { localStorage.setItem('mabeautyplus_dir_onglet', state.dirOnglet); } catch (e) {}
+      renderDirection();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+  });
+  container.querySelectorAll('[data-dir-pli]').forEach(function (el) {
+    el.onclick = function () { dirBasculerPli(el.getAttribute('data-dir-pli')); renderDirection(); };
+  });
+  var tout = document.getElementById('dir-tout-plier');
+  if (tout) tout.onclick = function () {
+    var fermer = !dirToutPlie();
+    dirBlocsDeLOnglet().forEach(function (id) { dirBasculerPli(id, fermer); });
+    renderDirection();
+  };
+  container.querySelectorAll('[data-dir-open]').forEach(function (btn) {
+    btn.onclick = function () { openModal(btn.getAttribute('data-dir-open')); };
+  });
+  container.querySelectorAll('[data-dir-list]').forEach(function (el) {
+    el.onclick = function (ev) { ev.stopPropagation(); dirShowList(el.getAttribute('data-dir-list')); };
+  });
+}
+
 
 /* ============================================================================
  * VUE DIRECTION — Vues 3 à 6 : Centres, Équipe, Acquisition + Téléphone, Alertes
@@ -2299,188 +3342,12 @@ function dirModeBadge(mode) {
   return '';
 }
 
-function dirSectionTitle(titre, sousTitre, mode) {
-  return '<div class="pt-2 mb-3"><h3 class="text-lg font-bold text-neutral-900 flex items-center gap-2 flex-wrap">' + titre + (mode ? ' ' + dirModeBadge(mode) : '') + '</h3>' +
-    (sousTitre ? '<p class="text-xs text-neutral-500">' + sousTitre + '</p>' : '') + '</div>';
-}
 
 /* ---- CA réel (CRM News) ---- */
-function renderDirCAReelSection() {
-  var st = state.dirDataStatus.clients;
-  var b = dirPeriodeBounds();
-
-  if (st !== 'ok') {
-    var msg = st === 'noaccess'
-      ? '⚠️ Ta clé Airtable n\'a pas encore accès à la base CRM News. Va sur airtable.com/create/tokens → ton token → Access → Add a base → CRM News → Save. Puis recharge la page.'
-      : st === 'err' ? '⚠️ Erreur de chargement de CRM News — recharge la page ou regarde la console (F12).'
-      : '⏳ Chargement des encaissements CRM News…';
-    return dirSectionTitle('CA réel (CRM News)', 'Ce qui a été réellement encaissé en centre') +
-      '<div class="bg-white rounded-xl border border-neutral-200 p-4 text-sm text-neutral-600">' + msg + '</div>';
-  }
-
-  // RÈGLE DE CA COMMUNE AUX TROIS TABLEAUX DE BORD DU GROUPE (12 novembre 2026) :
-  //   CA = les 9 colonnes de cure + « Bilan seul » − « Avoir »
-  //   Date de la vente = « Date validation », sinon « Date bilan », sinon « date de création »
-  // Les compteurs restent séparés : une cure vaut ~1 380 €, un bilan ~110 €, on ne
-  // les fond jamais dans un même compteur d'unités.
-  var periode = { fiches: 0, cures: 0, caCures: 0, bilans: 0, caBilans: 0, avoirs: 0, ca: 0 };
-  var global = { ca: 0, caCures: 0, caBilans: 0, avoirs: 0, cures: 0 };
-
-  state.clients.forEach(function(c) {
-    global.ca += c.ca; global.caCures += c.caCures;
-    global.caBilans += (c.bilanSeul || 0); global.avoirs += c.avoir; global.cures += c.nbCures;
-    var dans = function(d) {
-      if (!d) return false;
-      var x = new Date(d);
-      if (b.start && x < b.start) return false;
-      if (b.end && x >= b.end) return false;
-      return true;
-    };
-    // ① la 1re cure, le bilan payant et l'avoir, au mois de la fiche
-    if (dans(c.dateCure1)) {
-      periode.fiches++;
-      if (c.cure1 != null && c.cure1 > 0) { periode.cures++; periode.caCures += c.cure1; }
-      if (c.bilanSeul) { periode.bilans++; periode.caBilans += c.bilanSeul; }
-      periode.avoirs += c.avoir;
-      periode.ca += (c.cure1 || 0) + (c.bilanSeul || 0) - c.avoir;
-    }
-    // ② les renouvellements, le jour du rachat
-    if (c.renouvellements && dans(c.venteLe)) {
-      periode.cures += Math.max(0, c.nbCures - ((c.cure1 != null && c.cure1 > 0) ? 1 : 0));
-      periode.caCures += c.renouvellements;
-      periode.ca += c.renouvellements;
-    }
-  });
-
-  function caCard(label, value, sub, color) {
-    return '<div class="bg-white rounded-xl border border-neutral-200 p-4">' +
-      '<p class="text-[11px] font-semibold text-neutral-500 uppercase tracking-wide">' + label + '</p>' +
-      '<p class="text-2xl font-bold mt-1" style="color:' + (color || '#171717') + ';">' + value + '</p>' +
-      '<p class="text-xs text-neutral-500 mt-0.5">' + sub + '</p>' +
-    '</div>';
-  }
-
-  return dirSectionTitle('CA réel (CRM News)', 'Ce qui a été signé en centre · ventes de la période : ' + b.label.toLowerCase(), 'activite') +
-    '<div class="grid grid-cols-2 md:grid-cols-4 gap-3">' +
-      caCard('CA de la période', dirEuro(periode.ca), periode.fiches + ' fiches · cures + bilans seuls − avoirs', '#f267c0') +
-      caCard('Cures vendues', periode.cures + ' · ' + dirEuro(periode.caCures), 'Les 9 colonnes de cure, renouvellements compris', '#639922') +
-      caCard('Bilans seuls', periode.bilans + ' · ' + dirEuro(periode.caBilans), 'Venues sans prise de cure', '#8B5CF6') +
-      caCard('Avoirs déduits', periode.avoirs > 0 ? '− ' + dirEuro(periode.avoirs) : '—', 'Remboursements retirés du CA') +
-    '</div>' +
-    '<p class="text-[11px] text-neutral-400 mt-2">Depuis le début : ' + dirEuro(global.ca) + ' (' + global.cures + ' cures · ' + dirEuro(global.caBilans) + ' de bilans seuls · − ' + dirEuro(global.avoirs) + ' d\'avoirs).</p>' +
-    '<p class="text-[11px] text-neutral-400 mt-1">Même formule et même date de vente que le Dashboard CA et MA HQ : les trois doivent afficher le même chiffre sur la même période.</p>';
-}
 
 /* ---- Vue 3 : Centres ---- */
-function renderDirCentresSection() {
-  var cohort = dirPopulation({ ignoreCentre: true });
-  var centres = Array.from(new Set(state.prospects.map(function(p) { return p.centre; }).filter(Boolean))).sort();
-  var b = dirPeriodeBounds();
-
-  var head = '<tr class="text-[11px] text-neutral-500 uppercase">' +
-    ['Centre', 'Leads', 'Répondus', 'Bilans placés', 'Réalisés', 'Annulés', 'No-show', 'Cures', 'CA', 'Conv. centre'].map(function(h, i) {
-      return '<th class="px-3 py-2 ' + (i === 0 ? 'text-left' : 'text-right') + ' font-semibold">' + h + '</th>';
-    }).join('') + '</tr>';
-
-  var rows = centres.map(function(c) {
-    var s = dirStats(cohort.filter(function(p) { return p.centre === c; }));
-    return '<tr class="border-t border-neutral-100 text-sm hover:bg-neutral-50">' +
-      '<td class="px-3 py-2 font-medium text-neutral-900">' + escapeHtml(c) + '</td>' +
-      ['leads', 'repondus', 'bilansPlaces', 'bilansRealises', 'bilansAnnules', 'noShow', 'cures'].map(function(k) {
-        return '<td class="px-3 py-2 text-right text-neutral-700">' + s[k] + '</td>';
-      }).join('') +
-      '<td class="px-3 py-2 text-right font-semibold text-neutral-900">' + dirEuro(s.ca) + '</td>' +
-      '<td class="px-3 py-2 text-right font-semibold" style="color:#639922;">' + dirPct(s.cures, s.bilansRealises) + '</td>' +
-    '</tr>';
-  }).join('');
-
-  // Top raisons d'annulation (bilans annulés datés dans la période, tous centres)
-  var raisons = {};
-  var totalRaisons = 0;
-  cohort.forEach(function(p) {
-    if (!p.raisonAnnulation) return;
-    if (!dirInPeriode(p.bilanLe || p.dateBilanPlace, b)) return;
-    raisons[p.raisonAnnulation] = (raisons[p.raisonAnnulation] || 0) + 1; totalRaisons++;
-  });
-  var topRaisons = Object.entries(raisons).sort(function(a, bb) { return bb[1] - a[1]; }).slice(0, 6);
-  var raisonsHtml = totalRaisons === 0
-    ? '<p class="text-xs text-neutral-400">Aucune raison saisie sur la période (nouveau champ — les données arrivent au fil des annulations)</p>'
-    : topRaisons.map(function(r) {
-        var pct = Math.round(r[1] / totalRaisons * 100);
-        return '<div class="flex items-center gap-2 text-xs">' +
-          '<div class="w-44 truncate text-neutral-700">' + escapeHtml(r[0]) + '</div>' +
-          '<div class="flex-1 h-4 bg-neutral-100 rounded overflow-hidden"><div class="h-full rounded" style="width:' + Math.max(pct, 3) + '%;background:#E24B4A;"></div></div>' +
-          '<div class="w-16 text-right font-semibold text-neutral-900">' + pct + '% · ' + r[1] + '</div>' +
-        '</div>';
-      }).join('');
-
-  return dirSectionTitle('Centres', 'Comparatif des centres · activité ' + b.label.toLowerCase() + (state.dirCommercial ? ' · commerciale : ' + escapeHtml(state.dirCommercial) : ''), 'activite') +
-    '<div class="bg-white rounded-xl border border-neutral-200 overflow-x-auto"><table class="w-full min-w-[760px]">' +
-      '<thead class="bg-neutral-50">' + head + '</thead><tbody>' + rows + '</tbody>' +
-    '</table></div>' +
-    '<div class="bg-white rounded-xl border border-neutral-200 p-4 mt-3">' +
-      '<h4 class="text-xs font-semibold text-neutral-500 uppercase tracking-wide mb-2.5">Top raisons d\'annulation</h4>' +
-      '<div class="space-y-1.5">' + raisonsHtml + '</div>' +
-    '</div>';
-}
 
 /* ---- Vue 4 : Équipe commerciale ---- */
-function renderDirEquipeSection() {
-  var cohort = dirPopulation({ ignoreCommercial: true });
-  var b = dirPeriodeBounds();
-  var equipe = cohort.filter(function(p) { return DIR_EQUIPE.includes(p.commercial); });
-  var se = dirStats(equipe);
-
-  function miniKpi(label, val) {
-    return '<div class="text-center"><p class="text-xl font-bold text-neutral-900">' + val + '</p><p class="text-[10px] font-medium text-neutral-500">' + label + '</p></div>';
-  }
-
-  function ligneCommerciale(nom, list, bold) {
-    var s = dirStats(list);
-    var pasRepondu = s.appeles - s.repondus;
-    return '<tr class="border-t border-neutral-100 text-sm ' + (bold ? 'bg-neutral-50 font-semibold' : 'hover:bg-neutral-50') + '">' +
-      '<td class="px-3 py-2 ' + (bold ? 'font-bold' : 'font-medium') + ' text-neutral-900">' + escapeHtml(nom) + '</td>' +
-      [s.leads, s.calendly, s.repondus, pasRepondu, s.bilansPlaces, s.bilansAnnules, s.cures].map(function(v) {
-        return '<td class="px-3 py-2 text-right text-neutral-700">' + v + '</td>';
-      }).join('') +
-      '<td class="px-3 py-2 text-right text-neutral-700">' + dirPct(s.repondus, s.appeles) + '</td>' +
-      '<td class="px-3 py-2 text-right text-neutral-700">' + dirPct(s.bilansPlaces, s.repondus) + '</td>' +
-      '<td class="px-3 py-2 text-right font-semibold" style="color:#639922;">' + dirPct(s.cures, s.leads) + '</td>' +
-    '</tr>';
-  }
-
-  var head = '<tr class="text-[11px] text-neutral-500 uppercase">' +
-    ['Commerciale', 'Leads', 'Calendly', 'Répondus', 'Pas répondu', 'Bilans placés', 'Annulés', 'Cures', 'Tx réponse', 'Tx placement', 'Lead → Cure'].map(function(h, i) {
-      return '<th class="px-3 py-2 ' + (i === 0 ? 'text-left' : 'text-right') + ' font-semibold">' + h + '</th>';
-    }).join('') + '</tr>';
-
-  var bureau = cohort.filter(function(p) { return !DIR_EQUIPE.includes(p.commercial); });
-  var rows = ligneCommerciale('Total équipe', equipe, true) +
-    DIR_EQUIPE.map(function(c) { return ligneCommerciale(c, cohort.filter(function(p) { return p.commercial === c; }), false); }).join('') +
-    ligneCommerciale('Bureau / autres', bureau, false);
-
-  return dirSectionTitle('Équipe commerciale', 'Résultat commun des 3 commerciales + détail · activité ' + b.label.toLowerCase() + (state.dirCentre ? ' · centre : ' + escapeHtml(state.dirCentre) : ''), 'activite') +
-    '<div class="rounded-xl p-4 text-white" style="background:linear-gradient(135deg,#171717,#404040);">' +
-      '<p class="text-[11px] font-semibold uppercase tracking-wide opacity-70 mb-3">Performance équipe (Alex · Marie · Leslie)</p>' +
-      '<div class="grid grid-cols-5 gap-3 mb-3">' +
-        '<div class="text-center"><p class="text-2xl font-bold">' + se.leads + '</p><p class="text-[10px] opacity-70">Leads attribués</p></div>' +
-        '<div class="text-center"><p class="text-2xl font-bold">' + se.repondus + '</p><p class="text-[10px] opacity-70">Ont répondu</p></div>' +
-        '<div class="text-center"><p class="text-2xl font-bold">' + se.bilansPlaces + '</p><p class="text-[10px] opacity-70">Bilans placés</p></div>' +
-        '<div class="text-center"><p class="text-2xl font-bold">' + se.bilansAnnules + '</p><p class="text-[10px] opacity-70">Bilans annulés</p></div>' +
-        '<div class="text-center"><p class="text-2xl font-bold">' + se.cures + '</p><p class="text-[10px] opacity-70">Cures vendues</p></div>' +
-      '</div>' +
-      '<div class="grid grid-cols-5 gap-3 pt-3 border-t border-white/15">' +
-        '<div class="text-center"><p class="text-lg font-bold">' + dirPct(se.repondus, se.appeles) + '</p><p class="text-[10px] opacity-70">Taux de réponse</p></div>' +
-        '<div class="text-center"><p class="text-lg font-bold">' + dirPct(se.bilansPlaces, se.repondus) + '</p><p class="text-[10px] opacity-70">Répondu → Bilan</p></div>' +
-        '<div class="text-center"><p class="text-lg font-bold">' + dirPct(se.bilansRealises, se.bilansPlaces) + '</p><p class="text-[10px] opacity-70">Présence bilan</p></div>' +
-        '<div class="text-center"><p class="text-lg font-bold">' + dirPct(se.cures, se.bilansRealises) + '</p><p class="text-[10px] opacity-70">Bilan → Cure</p></div>' +
-        '<div class="text-center"><p class="text-lg font-bold">' + dirPct(se.cures, se.leads) + '</p><p class="text-[10px] opacity-70">Lead → Cure</p></div>' +
-      '</div>' +
-    '</div>' +
-    '<div class="bg-white rounded-xl border border-neutral-200 overflow-x-auto mt-3"><table class="w-full min-w-[860px]">' +
-      '<thead class="bg-neutral-50">' + head + '</thead><tbody>' + rows + '</tbody>' +
-    '</table></div>';
-}
 
 /* ---- Vue 4bis : Thérapeutes en centre ---- */
 // Deux sources : l'espace d'appels (qui a appelé qui) et CRM News (qui a vendu en centre).
@@ -2659,11 +3526,7 @@ function renderDirPrimesBloc(list) {
     }
 
     return (
-      '<div class="bg-white rounded-xl border border-neutral-200 p-4 mt-4">' +
-        '<div class="flex items-baseline justify-between gap-3 flex-wrap mb-1">' +
-          '<h3 class="text-sm font-semibold text-neutral-900">Primes des th\u00e9rapeutes</h3>' +
-          '<p class="text-lg font-bold" style="color:#27500A;">' + primeEuro(totalPrime) + '</p>' +
-        '</div>' +
+      '<div class="pt-1">' +
         '<p class="text-xs text-neutral-500 mb-3">2 % du HT de la 1re cure, due seulement si la m\u00eame th\u00e9rapeute a plac\u00e9 le bilan puis vendu la cure. En place depuis le 1er novembre 2026.</p>' +
         (primees.length
           ? '<div class="overflow-x-auto"><table class="w-full min-w-[560px]">' +
@@ -2716,492 +3579,11 @@ function renderDirPrimesBloc(list) {
       '</div>');
 }
 
-function renderDirTherapeutesSection() {
-  var b = dirPeriodeBounds();
-  var list = dirTherapeutesStats();
-  var orph = list.orphelines;
-  var tot = { appels: 0, essais2: 0, jointes: 0, messages: 0, bilansPlaces: 0, clientes: 0, cures: 0, ca: 0 };
-  list.forEach(function(t) {
-    ['appels', 'essais2', 'jointes', 'messages', 'bilansPlaces', 'clientes', 'cures', 'ca'].forEach(function(k) { tot[k] += t[k]; });
-  });
-  tot.clientes += orph.clientes; tot.cures += orph.cures; tot.ca += orph.ca;
-
-  var sousTitre = 'Ce que fait chaque thérapeute : au téléphone depuis l\'espace d\'appels, et en centre depuis CRM News · activité ' + b.label.toLowerCase() +
-    (state.dirCentre ? ' · centre : ' + escapeHtml(state.dirCentre) : '');
-
-  if (!list.length && !orph.clientes) {
-    return dirSectionTitle('Thérapeutes en centre', sousTitre, 'activite') +
-      '<div class="bg-white rounded-xl border border-neutral-200 p-4 text-sm text-neutral-600">' +
-        'Aucune activité de thérapeute sur cette période. Les appels remontent dès qu\'une thérapeute en enregistre un depuis son espace d\'appels, les cures dès qu\'une fiche cliente est créée dans CRM News.' +
-      '</div>' +
-      renderDirPrimesBloc(list);
-  }
-
-  var colonnes = [
-    { h: 'Appels', k: 'appels', groupe: 'tel' },
-    { h: '2e essais', k: 'essais2', groupe: 'tel' },
-    { h: 'Jointes', k: 'jointes', groupe: 'tel' },
-    { h: 'Messages', k: 'messages', groupe: 'tel' },
-    { h: 'Fiches', k: 'nbFiches', groupe: 'tel' },
-    { h: 'Bilans placés', k: 'bilansPlaces', groupe: 'tel' },
-  ];
-
-  var head =
-    '<tr class="text-[10px] uppercase tracking-wide">' +
-      '<th class="px-3 py-1.5"></th><th class="px-3 py-1.5"></th>' +
-      '<th colspan="7" class="px-3 py-1.5 text-center font-bold border-l border-neutral-200" style="color:#0C447C;background:#F4F8FD;">Au téléphone</th>' +
-      '<th colspan="4" class="px-3 py-1.5 text-center font-bold border-l border-neutral-200" style="color:#27500A;background:#F5F9F0;">En centre</th>' +
-      '<th class="px-3 py-1.5 border-l border-neutral-200"></th>' +
-    '</tr>' +
-    '<tr class="text-[11px] text-neutral-500 uppercase">' +
-      '<th class="px-3 py-2 text-left font-semibold">Thérapeute</th>' +
-      '<th class="px-3 py-2 text-left font-semibold">Centre</th>' +
-      colonnes.map(function(c, i) {
-        return '<th class="px-3 py-2 text-right font-semibold' + (i === 0 ? ' border-l border-neutral-200' : '') + '">' + c.h + '</th>';
-      }).join('') +
-      '<th class="px-3 py-2 text-right font-semibold">Tx réponse</th>' +
-      '<th class="px-3 py-2 text-right font-semibold border-l border-neutral-200">Clientes venues</th>' +
-      '<th class="px-3 py-2 text-right font-semibold">Cures</th>' +
-      '<th class="px-3 py-2 text-right font-semibold">CA</th>' +
-      '<th class="px-3 py-2 text-right font-semibold">Closing</th>' +
-      '<th class="px-3 py-2 text-right font-semibold border-l border-neutral-200">Dernier appel</th>' +
-    '</tr>';
-
-  var rows = list.map(function(t, idx) {
-    t.nbFiches = t.fiches.length;
-    var centre = getCentre(t.centre);
-    // Le bureau vient tenir un centre quand une thérapeute manque : son travail
-    // ne tient pas dans une seule pastille.
-    var tousCentres = Object.keys(t.centres).sort(function(x, y) { return t.centres[y] - t.centres[x]; });
-    var cleFiches = t.fiches.length ? dirRegisterList('th_f_' + idx, 'Fiches travaillées par ' + escapeHtml(t.nom), t.fiches) : '';
-    var cleBilans = t.bilans.length ? dirRegisterList('th_b_' + idx, 'Bilans placés après un appel de ' + escapeHtml(t.nom), t.bilans) : '';
-    var derniere = t.derniere
-      ? '<span title="' + escapeHtml(formatDateTimeShort(t.derniere)) + '">' + escapeHtml(formatRelative(t.derniere)) + '</span>'
-      : '<span class="text-neutral-300">—</span>';
-    return '<tr class="border-t border-neutral-100 text-sm hover:bg-neutral-50">' +
-      '<td class="px-3 py-2 font-semibold text-neutral-900' + (cleFiches ? ' cursor-pointer hover:underline" data-dir-list="' + cleFiches + '"' : '"') + '>' + escapeHtml(t.nom) + '</td>' +
-      '<td class="px-3 py-2 whitespace-nowrap">' + (centre
-        ? '<span class="text-[10px] font-medium px-1.5 py-0.5 rounded whitespace-nowrap" style="background:' + centre.bg + ';color:' + centre.text + ';">' + escapeHtml(centre.short) + '</span>'
-          + (tousCentres.length > 1 ? '<span class="text-[10px] text-neutral-400 ml-1" title="Travaille aussi : ' + escapeHtml(tousCentres.slice(1).join(', ')) + '">+' + (tousCentres.length - 1) + '</span>' : '')
-        : '<span class="text-neutral-300">—</span>') + '</td>' +
-      colonnes.map(function(c, i) {
-        var v = t[c.k];
-        var cle = c.k === 'bilansPlaces' ? cleBilans : (c.k === 'nbFiches' ? cleFiches : '');
-        return '<td class="px-3 py-2 text-right ' + (v ? 'text-neutral-700' : 'text-neutral-300') +
-          (i === 0 ? ' border-l border-neutral-100' : '') +
-          (cle && v ? ' cursor-pointer hover:underline" data-dir-list="' + cle + '"' : '"') + '>' + v + '</td>';
-      }).join('') +
-      '<td class="px-3 py-2 text-right text-neutral-700">' + dirPct(t.jointes, t.appels) + '</td>' +
-      '<td class="px-3 py-2 text-right border-l border-neutral-100 ' + (t.clientes ? 'text-neutral-700' : 'text-neutral-300') + '">' + t.clientes + '</td>' +
-      '<td class="px-3 py-2 text-right ' + (t.cures ? 'text-neutral-700' : 'text-neutral-300') + '"' +
-        (t.deduites ? ' title="dont ' + t.deduites + ' rattach\u00e9e(s) \u00e0 elle par son dernier appel, CRM News ne nommant pas de th\u00e9rapeute"' : '') +
-        '>' + t.cures + (t.deduites ? ' <span class="text-neutral-400">\u00b0</span>' : '') + '</td>' +
-      '<td class="px-3 py-2 text-right font-semibold ' + (t.ca ? 'text-neutral-900' : 'text-neutral-300') + '">' + dirEuro(t.ca) + '</td>' +
-      '<td class="px-3 py-2 text-right font-semibold" style="color:#639922;">' + dirPct(t.cures, t.clientes) + '</td>' +
-      '<td class="px-3 py-2 text-right text-xs text-neutral-500 border-l border-neutral-100">' + derniere + '</td>' +
-    '</tr>';
-  }).join('');
-
-  if (orph.clientes) {
-    rows += '<tr class="border-t border-neutral-200 text-sm" style="background:#FAFAF9;">' +
-      '<td class="px-3 py-2 font-medium text-neutral-500 italic" title="Fiches clientes de CRM News sans th\u00e9rapeute, et qu\'aucun appel ne permet de rattacher">Non attribu\u00e9e</td>' +
-      '<td class="px-3 py-2 text-neutral-300">\u2014</td>' +
-      '<td class="px-3 py-2 text-right text-neutral-300 border-l border-neutral-100">\u2014</td>' +
-      '<td class="px-3 py-2 text-right text-neutral-300">\u2014</td>' +
-      '<td class="px-3 py-2 text-right text-neutral-300">\u2014</td>' +
-      '<td class="px-3 py-2 text-right text-neutral-300">\u2014</td>' +
-      '<td class="px-3 py-2 text-right text-neutral-300">\u2014</td>' +
-      '<td class="px-3 py-2 text-right text-neutral-300">\u2014</td>' +
-      '<td class="px-3 py-2 text-right text-neutral-300">\u2014</td>' +
-      '<td class="px-3 py-2 text-right text-neutral-600 border-l border-neutral-100">' + orph.clientes + '</td>' +
-      '<td class="px-3 py-2 text-right text-neutral-600">' + orph.cures + '</td>' +
-      '<td class="px-3 py-2 text-right font-semibold text-neutral-700">' + dirEuro(orph.ca) + '</td>' +
-      '<td class="px-3 py-2 text-right text-neutral-300">\u2014</td>' +
-      '<td class="px-3 py-2 text-right text-neutral-300 border-l border-neutral-100">\u2014</td>' +
-    '</tr>';
-  }
-
-
-  var avertissementCRM = state.dirDataStatus.clients !== 'ok'
-    ? '<p class="text-[11px] mt-2" style="color:#791F1F;">⚠️ CRM News n\'est pas chargé : les colonnes « En centre » restent à zéro. Seule la partie téléphone est fiable pour l\'instant.</p>'
-    : '';
-
-  return dirSectionTitle('Thérapeutes en centre', sousTitre, 'activite') +
-    '<div class="rounded-xl p-4 text-white" style="background:linear-gradient(135deg,#27500A,#639922);">' +
-      '<p class="text-[11px] font-semibold uppercase tracking-wide opacity-80 mb-3">' + list.length + ' thérapeute' + (list.length > 1 ? 's' : '') + ' active' + (list.length > 1 ? 's' : '') + ' sur la période</p>' +
-      '<div class="grid grid-cols-3 md:grid-cols-6 gap-3">' +
-        '<div class="text-center"><p class="text-2xl font-bold">' + tot.appels + '</p><p class="text-[10px] opacity-80">Appels passés</p></div>' +
-        '<div class="text-center"><p class="text-2xl font-bold">' + tot.jointes + '</p><p class="text-[10px] opacity-80">Personnes jointes</p></div>' +
-        '<div class="text-center"><p class="text-2xl font-bold">' + dirPct(tot.jointes, tot.appels) + '</p><p class="text-[10px] opacity-80">Taux de réponse</p></div>' +
-        '<div class="text-center"><p class="text-2xl font-bold">' + tot.bilansPlaces + '</p><p class="text-[10px] opacity-80">Bilans placés</p></div>' +
-        '<div class="text-center"><p class="text-2xl font-bold">' + tot.cures + '</p><p class="text-[10px] opacity-80">Cures vendues</p></div>' +
-        '<div class="text-center"><p class="text-2xl font-bold">' + dirEuro(tot.ca) + '</p><p class="text-[10px] opacity-80">CA des cures</p></div>' +
-      '</div>' +
-    '</div>' +
-    '<div class="bg-white rounded-xl border border-neutral-200 overflow-x-auto mt-3"><table class="w-full min-w-[1100px]">' +
-      '<thead class="bg-neutral-50">' + head + '</thead><tbody>' + rows + '</tbody>' +
-    '</table></div>' +
-    '<p class="text-[11px] text-neutral-400 mt-2">Téléphone : chaque appel enregistré dans l\'espace d\'appels compte pour la thérapeute qui l\'a signé. Un bilan placé est attribué à la thérapeute du dernier appel de la fiche. Les fiches parties à l\'archive ne portent pas le nom de la thérapeute : leurs appels n\'apparaissent pas ici.<br>En centre : fiches clientes créées dans CRM News sur la période — « Clientes venues » compte tout le monde, « Cures » celles qui ont pris une cure. Quand CRM News ne nomme pas de thérapeute, la cliente est rattachée à celle de son dernier appel (chiffre suivi d\'un °) ; si aucun appel ne permet de la rattacher, elle tombe dans « Non attribuée ». Le filtre commerciale ne s\'applique pas à cette section.</p>' +
-    renderDirPrimesBloc(list) +
-    avertissementCRM;
-}
 
 /* ---- Vue 5 : Acquisition + Téléphone ---- */
-function renderDirAcquisitionSection() {
-  var cohort = dirPopulation({});
-  var b = dirPeriodeBounds();
-
-  // Tableau par canal
-  var sources = Array.from(new Set(cohort.map(function(p) { return p.source || 'Non renseignée'; })));
-  var tableRows = sources.map(function(srcName) {
-    var s = dirStats(cohort.filter(function(p) { return (p.source || 'Non renseignée') === srcName; }));
-    return { src: srcName, s: s };
-  }).sort(function(a, bb) { return bb.s.leads - a.s.leads; }).map(function(r) {
-    return '<tr class="border-t border-neutral-100 text-sm hover:bg-neutral-50">' +
-      '<td class="px-3 py-2 font-medium text-neutral-900">' + escapeHtml(r.src) + '</td>' +
-      '<td class="px-3 py-2 text-right text-neutral-700">' + r.s.leads + '</td>' +
-      '<td class="px-3 py-2 text-right text-neutral-700">' + dirPct(r.s.repondus, r.s.appeles) + '</td>' +
-      '<td class="px-3 py-2 text-right text-neutral-700">' + r.s.bilansPlaces + '</td>' +
-      '<td class="px-3 py-2 text-right text-neutral-700">' + dirPct(r.s.bilansRealises, r.s.bilansPlaces) + '</td>' +
-      '<td class="px-3 py-2 text-right text-neutral-700">' + r.s.cures + '</td>' +
-      '<td class="px-3 py-2 text-right font-semibold" style="color:#639922;">' + dirPct(r.s.cures, r.s.leads) + '</td>' +
-    '</tr>';
-  }).join('');
-  var head = '<tr class="text-[11px] text-neutral-500 uppercase">' +
-    ['Canal', 'Leads', 'Réponse', 'Bilans', 'Présence', 'Cures', 'Lead → Cure'].map(function(h, i) {
-      return '<th class="px-3 py-2 ' + (i === 0 ? 'text-left' : 'text-right') + ' font-semibold">' + h + '</th>';
-    }).join('') + '</tr>';
-
-  // Performance téléphonique
-  var delais = [];
-  var tentatives = { 1: 0, 2: 0, 3: 0 };
-  var appel1Total = 0, appel1Repondu = 0;
-  var relancesSansR1 = 0, relancesConverties = 0;
-  var tranches = {};
-  for (var h = 9; h <= 18; h++) tranches[h] = { total: 0, ok: 0 };
-
-  cohort.forEach(function(p) {
-    // Seuls les appels DATÉS dans la période comptent (logique activité)
-    if (p.appel1 && dirInPeriode(p.appel1, b)) {
-      if (p.creation) {
-        var dm = (new Date(p.appel1) - new Date(p.creation)) / 60000;
-        if (dm >= 0 && dm < 60 * 24 * 30) delais.push(dm);
-      }
-      appel1Total++; if (p.repondu1) appel1Repondu++;
-    }
-    if (p.repondu1 && p.appel1 && dirInPeriode(p.appel1, b)) tentatives[1]++;
-    else if (p.repondu2 && p.appel2 && dirInPeriode(p.appel2, b)) tentatives[2]++;
-    else if (p.repondu3 && p.appel3 && dirInPeriode(p.appel3, b)) tentatives[3]++;
-    if (p.appel2 && !p.repondu1 && dirInPeriode(p.appel2, b)) { relancesSansR1++; if (p.repondu2 || p.repondu3) relancesConverties++; }
-    [[p.appel1, p.repondu1], [p.appel2, p.repondu2], [p.appel3, p.repondu3]].forEach(function(c) {
-      if (!c[0] || !dirInPeriode(c[0], b)) return;
-      var hh = new Date(c[0]).getHours();
-      if (tranches[hh]) { tranches[hh].total++; if (c[1]) tranches[hh].ok++; }
-    });
-  });
-
-  delais.sort(function(a, bb) { return a - bb; });
-  function fmtDelai(min) {
-    if (min == null) return '—';
-    if (min < 60) return Math.round(min) + ' min';
-    if (min < 1440) return Math.floor(min / 60) + ' h ' + String(Math.round(min % 60)).padStart(2, '0');
-    return (min / 1440).toFixed(1) + ' j';
-  }
-  var medDelai = delais.length ? delais[Math.floor(delais.length / 2)] : null;
-  var moyDelai = delais.length ? delais.reduce(function(a, bb) { return a + bb; }, 0) / delais.length : null;
-  var totalTent = tentatives[1] + tentatives[2] + tentatives[3];
-
-  var tranchesHtml = Object.keys(tranches).map(function(hh) {
-    var t = tranches[hh];
-    var pct = t.total ? Math.round(t.ok / t.total * 100) : 0;
-    return '<div class="flex flex-col items-center gap-1 flex-1">' +
-      '<div class="w-full h-24 bg-neutral-100 rounded flex items-end overflow-hidden">' +
-        '<div class="w-full rounded-t" style="height:' + Math.max(pct, 2) + '%;background:' + (pct >= 50 ? '#1D9E75' : pct >= 30 ? '#D97706' : '#E24B4A') + ';"></div>' +
-      '</div>' +
-      '<p class="text-[10px] font-bold text-neutral-800">' + (t.total ? pct + '%' : '—') + '</p>' +
-      '<p class="text-[9px] text-neutral-400">' + hh + 'h · ' + t.total + '</p>' +
-    '</div>';
-  }).join('');
-
-  // Bloc Calendly (RDV datés dans la période, tous prospects filtrés)
-  var cal = { prevus: 0, realises: 0, annules: 0, noshow: 0, bilans: 0 };
-  dirProspects().forEach(function(p) {
-    if (!p.rdvCalendly) return;
-    var rd = new Date(p.rdvCalendly);
-    if (b.start && rd < b.start) return;
-    if (b.end && rd >= b.end) return;
-    cal.prevus++;
-    if (p.statutRdvCalendly === 'Réalisé') cal.realises++;
-    if (p.statutRdvCalendly === 'Annulé') cal.annules++;
-    if (p.statutRdvCalendly === 'No-show') cal.noshow++;
-    if (p.dateBilanPlace || p.bilanLe) cal.bilans++;
-  });
-
-  function phoneCard(label, val, sub) {
-    return '<div class="bg-white rounded-xl border border-neutral-200 p-3.5 text-center">' +
-      '<p class="text-xl font-bold text-neutral-900">' + val + '</p>' +
-      '<p class="text-[11px] font-semibold text-neutral-600 mt-0.5">' + label + '</p>' +
-      '<p class="text-[10px] text-neutral-400 mt-0.5">' + sub + '</p>' +
-    '</div>';
-  }
-
-  return dirSectionTitle('Acquisition + Téléphone', 'Quels canaux apportent de vraies cures · activité ' + b.label.toLowerCase(), 'activite') +
-    '<div class="bg-white rounded-xl border border-neutral-200 overflow-x-auto"><table class="w-full min-w-[620px]">' +
-      '<thead class="bg-neutral-50">' + head + '</thead><tbody>' + tableRows + '</tbody>' +
-    '</table></div>' +
-    '<div class="grid grid-cols-2 md:grid-cols-4 gap-2.5 mt-3">' +
-      phoneCard('Délai lead → 1er appel', fmtDelai(medDelai), 'Médiane · moyenne ' + fmtDelai(moyDelai)) +
-      phoneCard('Tentatives avant réponse', totalTent ? Math.round(tentatives[1] / totalTent * 100) + '% / ' + Math.round(tentatives[2] / totalTent * 100) + '% / ' + Math.round(tentatives[3] / totalTent * 100) + '%' : '—', 'Au 1er / 2ème / 3ème appel') +
-      phoneCard('Réponse au 1er appel', dirPct(appel1Repondu, appel1Total), appel1Repondu + ' sur ' + appel1Total) +
-      phoneCard('Conversion après relance', dirPct(relancesConverties, relancesSansR1), relancesConverties + ' sur ' + relancesSansR1 + ' relancés') +
-    '</div>' +
-    '<div class="grid grid-cols-1 md:grid-cols-2 gap-3 mt-3">' +
-      '<div class="bg-white rounded-xl border border-neutral-200 p-4">' +
-        '<h4 class="text-xs font-semibold text-neutral-500 uppercase tracking-wide mb-3">Taux de réponse par heure d\'appel</h4>' +
-        '<div class="flex gap-1.5">' + tranchesHtml + '</div>' +
-      '</div>' +
-      '<div class="bg-white rounded-xl border border-neutral-200 p-4">' +
-        '<h4 class="text-xs font-semibold text-neutral-500 uppercase tracking-wide mb-3">Calendly · période</h4>' +
-        '<div class="grid grid-cols-5 gap-2">' +
-          '<div class="rounded-lg p-2.5 text-center" style="background:#E6F1FB;"><p class="text-xl font-bold" style="color:#0C447C;">' + cal.prevus + '</p><p class="text-[10px] font-medium" style="color:#0C447C;">Prévus</p></div>' +
-          '<div class="rounded-lg p-2.5 text-center" style="background:#E1F5EE;"><p class="text-xl font-bold" style="color:#085041;">' + cal.realises + '</p><p class="text-[10px] font-medium" style="color:#085041;">Réalisés</p></div>' +
-          '<div class="rounded-lg p-2.5 text-center" style="background:#FCEBEB;"><p class="text-xl font-bold" style="color:#791F1F;">' + cal.annules + '</p><p class="text-[10px] font-medium" style="color:#791F1F;">Annulés</p></div>' +
-          '<div class="rounded-lg p-2.5 text-center" style="background:#FEF3C7;"><p class="text-xl font-bold" style="color:#78350F;">' + cal.noshow + '</p><p class="text-[10px] font-medium" style="color:#78350F;">No-show</p></div>' +
-          '<div class="rounded-lg p-2.5 text-center" style="background:#DCFCE7;"><p class="text-xl font-bold" style="color:#166534;">' + cal.bilans + '</p><p class="text-[10px] font-medium" style="color:#166534;">Bilans obtenus</p></div>' +
-        '</div>' +
-        '<p class="text-[10px] text-neutral-400 mt-2">Réalisés / Annulés / No-show : d\'après le champ « Résultat du RDV Calendly » rempli par les commerciales</p>' +
-      '</div>' +
-    '</div>';
-}
 
 /* ---- Vue 6 : Alertes du jour ---- */
-function renderDirAlertesSection() {
-  var now = new Date();
-  var ago1h = new Date(now.getTime() - 3600000);
-  var demain = new Date(now.getTime() + 24 * 3600000);
-  var d = dirGetDate();
-  var ps = dirProspects();
-  var statutsActifs = ['Nouveau', 'Réinscrit', 'Potentiel', 'R2', 'R3'];
 
-  var nonRappeles = ps.filter(function(p) {
-    return statutsActifs.includes(p.statut) && !p.appel1 && p.creation && new Date(p.creation) < ago1h;
-  }).sort(function(a, b) { return new Date(a.creation) - new Date(b.creation); });
-
-  var sansReponse3 = ps.filter(function(p) {
-    return statutsActifs.includes(p.statut) && p.appel1 && p.appel2 && p.appel3 && !p.repondu1 && !p.repondu2 && !p.repondu3;
-  });
-
-  var demainNonConfirmes = ps.filter(function(p) { return dirSameDay(p.bilanLe, demain) && !p.bilanConfirme; });
-
-  var annulesJour = ps.filter(function(p) { return p.statut === 'Bilan annulé' && dirSameDay(p.bilanLe, d); });
-  var annulesParRaison = {};
-  annulesJour.forEach(function(p) {
-    var r = p.raisonAnnulation || 'Raison non saisie';
-    annulesParRaison[r] = (annulesParRaison[r] || 0) + 1;
-  });
-
-  function alerteCard(icon, titre, items, couleur, renderItem, vide) {
-    var list = items.slice(0, 8).map(renderItem).join('');
-    return '<div class="bg-white rounded-xl border p-4" style="border-color:' + (items.length > 0 ? couleur : '#E5E5E5') + ';">' +
-      '<div class="flex items-center justify-between mb-2">' +
-        '<h4 class="text-sm font-semibold text-neutral-900 flex items-center gap-2">' + icon + ' ' + titre + '</h4>' +
-        '<span class="text-sm font-bold px-2 py-0.5 rounded-full" style="background:' + (items.length > 0 ? couleur + '22' : '#F5F5F5') + ';color:' + (items.length > 0 ? couleur : '#737373') + ';">' + items.length + '</span>' +
-      '</div>' +
-      (items.length === 0 ? '<p class="text-xs text-neutral-400">' + vide + '</p>' : '<div class="space-y-1">' + list + (items.length > 8 ? '<p class="text-[11px] text-neutral-400 pt-1">+ ' + (items.length - 8) + ' autres</p>' : '') + '</div>') +
-    '</div>';
-  }
-  function itemProspect(p, extra) {
-    return '<button data-dir-open="' + p.id + '" class="w-full text-left flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-neutral-50 text-xs">' +
-      '<span class="font-medium text-neutral-900 truncate">' + escapeHtml(((p.prenom || '') + ' ' + (p.nom || '')).trim() || 'Sans nom') + '</span>' +
-      '<span class="text-neutral-500 shrink-0">' + extra + '</span>' +
-    '</button>';
-  }
-
-  return dirSectionTitle('Alertes du jour', 'Le dashboard dit quoi faire, pas seulement ce qui s\'est passé', 'live') +
-    '<div class="grid grid-cols-1 md:grid-cols-2 gap-3">' +
-      alerteCard('⏱️', 'Leads non rappelés depuis + d\'1 h', nonRappeles, '#E24B4A', function(p) {
-        var hs = Math.floor((now - new Date(p.creation)) / 3600000);
-        return itemProspect(p, (hs < 24 ? hs + ' h' : Math.floor(hs / 24) + ' j') + (p.centre ? ' · ' + escapeHtml(p.centre) : ''));
-      }, 'Tous les leads récents ont été appelés 👌') +
-      alerteCard('📵', 'Sans réponse après 3 tentatives', sansReponse3, '#D97706', function(p) {
-        return itemProspect(p, (p.centre ? escapeHtml(p.centre) : '') + (p.commercial ? ' · ' + escapeHtml(p.commercial) : ''));
-      }, 'Aucun prospect bloqué à 3 appels sans réponse') +
-      alerteCard('📅', 'Bilans de demain non confirmés', demainNonConfirmes, '#E24B4A', function(p) {
-        var hr = p.bilanLe ? new Date(p.bilanLe).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : '';
-        return itemProspect(p, hr + (p.centre ? ' · ' + escapeHtml(p.centre) : ''));
-      }, 'Tous les bilans de demain sont confirmés ✅') +
-      alerteCard('🚫', 'Annulations du jour par raison', annulesJour, '#8B5CF6', function(p) {
-        return itemProspect(p, escapeHtml(p.raisonAnnulation || 'Raison non saisie'));
-      }, 'Aucune annulation sur le jour affiché') +
-    '</div>';
-}
-
-function renderDirection() {
-  dirListStore = {};
-  var container = document.getElementById('view-direction');
-  var d = dirGetDate();
-  var b = dirPeriodeBounds();
-  var m = computeDirPeriod();
-  var dateLabel = b.label;
-  var dateInput = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-
-  var centres = Array.from(new Set(state.prospects.map(function(p) { return p.centre; }).filter(Boolean))).sort();
-  var commerciaux = COMMERCIAUX.map(function(c) { return c.value; });
-
-  function kpiCard(label, value, sub, color, listKey) {
-    return '<div class="bg-white rounded-xl border border-neutral-200 p-4' + (listKey ? ' cursor-pointer hover:border-neutral-300 hover:shadow-sm transition-all" data-dir-list="' + listKey + '"' : '"') + '>' +
-      '<p class="text-[11px] font-semibold text-neutral-500 uppercase tracking-wide">' + label + '</p>' +
-      '<p class="text-3xl font-bold mt-1" style="color:' + (color || '#171717') + ';">' + value + '</p>' +
-      '<p class="text-xs text-neutral-500 mt-0.5">' + sub + '</p>' +
-    '</div>';
-  }
-  function tile(label, value, bg, tc, listKey) {
-    return '<div class="rounded-lg p-3 text-center' + (listKey ? ' cursor-pointer hover:opacity-80" data-dir-list="' + listKey + '"' : '"') + ' style="background:' + bg + ';">' +
-      '<p class="text-2xl font-bold" style="color:' + tc + ';">' + value + '</p>' +
-      '<p class="text-[11px] font-medium mt-0.5" style="color:' + tc + ';opacity:0.8;">' + label + '</p>' +
-    '</div>';
-  }
-  function tauxCard(label, value) {
-    return '<div class="bg-white rounded-xl border border-neutral-200 p-4 text-center">' +
-      '<p class="text-2xl font-bold text-neutral-900">' + value + '</p>' +
-      '<p class="text-[11px] font-medium text-neutral-500 mt-1">' + label + '</p>' +
-    '</div>';
-  }
-
-  container.innerHTML =
-    '<div class="flex flex-wrap items-center justify-between gap-3">' +
-      '<div>' +
-        '<h2 class="text-xl font-bold text-neutral-900">Direction — Cockpit</h2>' +
-        '<p class="text-sm text-neutral-500">' + dateLabel.charAt(0).toUpperCase() + dateLabel.slice(1) + '</p>' +
-        '<p class="text-[11px] text-neutral-400 mt-0.5">Sources : ✓ Prospects (' + state.prospects.length + ')' +
-          ' · ' + (state.dirDataStatus.archive === 'ok' ? '✓ Archive (' + state.archive.length + ')' : state.dirDataStatus.archive === 'err' ? '⚠️ Archive' : '⏳ Archive') +
-          ' · ' + (state.dirDataStatus.clients === 'ok' ? '✓ CRM News (' + state.clients.length + ')' : state.dirDataStatus.clients === 'noaccess' ? '⚠️ CRM News (accès clé à donner)' : state.dirDataStatus.clients === 'err' ? '⚠️ CRM News' : '⏳ CRM News') + '</p>' +
-      '</div>' +
-      '<div class="flex flex-wrap items-center gap-2">' +
-        [['day', 'Jour'], ['7d', '7 jours'], ['month', 'Ce mois-ci'], ['lastmonth', 'Mois dernier'], ['all', 'Depuis le début'], ['custom', 'Personnalisée']].map(function(pp) {
-          var sel = state.dirPeriode === pp[0];
-          return '<button data-dir-periode="' + pp[0] + '" class="dir-periode-btn px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-all ' + (sel ? 'text-white border-transparent' : 'bg-white border-neutral-200 text-neutral-600 hover:border-neutral-300') + '" ' + (sel ? 'style="background:#171717;"' : '') + '>' + pp[1] + '</button>';
-        }).join('') +
-        (state.dirPeriode === 'day' ?
-          '<button id="dir-prev" class="w-8 h-8 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-50 flex items-center justify-center text-neutral-600">‹</button>' +
-          '<button id="dir-next" class="w-8 h-8 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-50 flex items-center justify-center text-neutral-600">›</button>' +
-          '<input id="dir-date" type="date" value="' + dateInput + '" class="px-2.5 py-1.5 text-sm border border-neutral-200 rounded-lg bg-white">'
-        : '') +
-        (state.dirPeriode === 'custom' ?
-          '<span class="text-xs text-neutral-500 font-medium">Du</span>' +
-          '<input id="dir-from" type="date" value="' + (state.dirFrom || '') + '" class="px-2.5 py-1.5 text-sm border border-neutral-200 rounded-lg bg-white">' +
-          '<span class="text-xs text-neutral-500 font-medium">au</span>' +
-          '<input id="dir-to" type="date" value="' + (state.dirTo || '') + '" class="px-2.5 py-1.5 text-sm border border-neutral-200 rounded-lg bg-white">'
-        : '') +
-        '<select id="dir-centre" class="px-2.5 py-1.5 text-sm border border-neutral-200 rounded-lg bg-white">' +
-          '<option value="">Tous les centres</option>' +
-          centres.map(function(c) { return '<option value="' + escapeHtml(c) + '" ' + (state.dirCentre === c ? 'selected' : '') + '>' + escapeHtml(c) + '</option>'; }).join('') +
-        '</select>' +
-        '<select id="dir-commercial" class="px-2.5 py-1.5 text-sm border border-neutral-200 rounded-lg bg-white">' +
-          '<option value="">Toutes les commerciales</option>' +
-          commerciaux.map(function(c) { return '<option value="' + escapeHtml(c) + '" ' + (state.dirCommercial === c ? 'selected' : '') + '>' + escapeHtml(c) + '</option>'; }).join('') +
-        '</select>' +
-      '</div>' +
-    '</div>' +
-
-    '<p class="text-[11px] text-neutral-500 -mb-1">' + dirModeBadge('activite') + ' <span class="align-middle">— toutes les sections comptent ce qui a été FAIT sur la période : leads créés, appels passés, bilans posés, cures vendues — même si le prospect s\'est inscrit avant. <strong>build A9</strong></span></p>' +
-    '<div class="grid grid-cols-2 md:grid-cols-5 gap-3">' +
-      kpiCard('Leads', m.leads, 'Nouveaux prospects', null, dirRegisterList('d_leads', 'Leads de la période', m.lists.leads)) +
-      kpiCard('RDV Calendly', m.rdvPrevus, 'Prévus sur la période', null, dirRegisterList('d_rdv', 'RDV Calendly de la période', m.lists.rdv)) +
-      kpiCard('Ont répondu', m.joints, 'Sur ' + m.appeles + ' appelés', '#1D9E75', dirRegisterList('d_joints', 'Ont répondu (période)', m.lists.joints)) +
-      kpiCard('Bilans placés', m.bilansPlacesJour, 'Posés sur la période (tous leads)', '#3ba7d1', dirRegisterList('d_bp', 'Bilans placés (période)', m.lists.bilansPlacesJour)) +
-      kpiCard('Cures vendues', m.cures, m.ca.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 }), '#639922', dirRegisterList('d_cures', 'Cures vendues (période)', m.lists.cures)) +
-    '</div>' +
-
-    '<div class="grid grid-cols-1 md:grid-cols-2 gap-4">' +
-      '<div class="bg-white rounded-xl border border-neutral-200 p-4">' +
-        '<h3 class="text-xs font-semibold text-neutral-500 uppercase tracking-wide mb-3">État des appels</h3>' +
-        '<div class="grid grid-cols-4 gap-2">' +
-          tile('À appeler', m.aAppeler, '#E6F1FB', '#0C447C', dirRegisterList('d_aappeler', 'À appeler (jamais appelés)', m.lists.aAppeler)) +
-          tile('Répondus', m.joints, '#E1F5EE', '#085041', dirRegisterList('d_rep', 'Répondus (période)', m.lists.joints)) +
-          tile('Pas répondu', m.appeles - m.joints, '#FCEBEB', '#791F1F', dirRegisterList('d_pasrep', 'Pas répondu (période)', m.lists.pasRepondu)) +
-          tile('Relances', m.relances, '#FEF3C7', '#78350F', dirRegisterList('d_rel', 'Relances à faire', m.lists.relances)) +
-        '</div>' +
-        '<p class="text-[11px] text-neutral-400 mt-2">À appeler et Relances = stock global (temps réel) · le reste = période affichée</p>' +
-      '</div>' +
-      '<div class="bg-white rounded-xl border border-neutral-200 p-4">' +
-        '<h3 class="text-xs font-semibold text-neutral-500 uppercase tracking-wide mb-3">Bilans de la période</h3>' +
-        '<div class="grid grid-cols-4 gap-2">' +
-          tile('Prévus', m.bilansPrevus, '#E6F1FB', '#0C447C', dirRegisterList('d_bprev', 'Bilans prévus (période)', m.lists.bilansPrevus)) +
-          tile('Réalisés', m.bilansRealises, '#DCFCE7', '#166534', dirRegisterList('d_breal', 'Bilans réalisés (période)', m.lists.bilansRealises)) +
-          tile('Annulés', m.bilansAnnules, '#FCEBEB', '#791F1F', dirRegisterList('d_bann', 'Bilans annulés (période)', m.lists.bilansAnnules)) +
-          tile('No-show', m.bilansNoShow, '#FEF3C7', '#78350F', dirRegisterList('d_bnoshow', 'No-show (période)', m.lists.bilansNoShow)) +
-        '</div>' +
-        '<p class="text-xs mt-2.5 flex items-center gap-2">' +
-          '<span class="font-medium text-neutral-700">Bilans de demain :</span>' +
-          '<span class="px-1.5 py-0.5 rounded text-[11px] font-semibold cursor-pointer" data-dir-list="' + dirRegisterList('d_dconf', 'Bilans de demain confirmés', m.lists.demainConf) + '" style="background:#DCFCE7;color:#166534;">' + m.demainConfirmes + ' confirmés</span>' +
-          '<span class="px-1.5 py-0.5 rounded text-[11px] font-semibold cursor-pointer" data-dir-list="' + dirRegisterList('d_dnonconf', 'Bilans de demain NON confirmés', m.lists.demainNonConf) + '" style="background:' + (m.demainNonConfirmes > 0 ? '#FCEBEB;color:#791F1F' : '#F1EFE8;color:#2C2C2A') + ';">' + m.demainNonConfirmes + ' non confirmés</span>' +
-        '</p>' +
-      '</div>' +
-    '</div>' +
-
-    '<div>' +
-      '<h3 class="text-xs font-semibold text-neutral-500 uppercase tracking-wide mb-2">Les 4 taux de la période</h3>' +
-      '<div class="grid grid-cols-2 md:grid-cols-5 gap-3">' +
-        tauxCard('Taux de réponse', dirPct(m.joints, m.appeles)) +
-        tauxCard('Répondu → Bilan', dirPct(m.bilansPlacesJour, m.joints)) +
-        tauxCard('Présence bilan', dirPct(m.bilansRealises, m.bilansPrevus)) +
-        tauxCard('Bilan → Cure', dirPct(m.cures, m.bilansRealises)) +
-        '<div class="rounded-xl p-4 text-center text-white" style="background:linear-gradient(135deg,#f267c0,#8B5CF6);">' +
-          '<p class="text-2xl font-bold">' + dirPct(m.cures, m.leads) + '</p>' +
-          '<p class="text-[11px] font-medium mt-1 opacity-90">KPI ultime · Lead → Cure</p>' +
-        '</div>' +
-      '</div>' +
-    '</div>' +
-    renderDirTunnelSection() +
-    renderDirCAReelSection() +
-    renderDirCentresSection() +
-    renderDirEquipeSection() +
-    renderDirTherapeutesSection() +
-    renderDirAcquisitionSection() +
-    renderDirAlertesSection();
-
-  // Handlers
-  var elPrev = document.getElementById('dir-prev');
-  if (elPrev) elPrev.onclick = function() {
-    var nd = new Date(d.getTime() - 24 * 3600000);
-    state.dirDate = nd.getFullYear() + '-' + String(nd.getMonth() + 1).padStart(2, '0') + '-' + String(nd.getDate()).padStart(2, '0');
-    renderDirection();
-  };
-  var elNext = document.getElementById('dir-next');
-  if (elNext) elNext.onclick = function() {
-    var nd = new Date(d.getTime() + 24 * 3600000);
-    state.dirDate = nd.getFullYear() + '-' + String(nd.getMonth() + 1).padStart(2, '0') + '-' + String(nd.getDate()).padStart(2, '0');
-    renderDirection();
-  };
-  var elDate = document.getElementById('dir-date');
-  if (elDate) elDate.onchange = function(ev) { state.dirDate = ev.target.value || null; renderDirection(); };
-  var elFrom = document.getElementById('dir-from');
-  if (elFrom) elFrom.onchange = function(ev) { state.dirFrom = ev.target.value || null; renderDirection(); };
-  var elTo = document.getElementById('dir-to');
-  if (elTo) elTo.onchange = function(ev) { state.dirTo = ev.target.value || null; renderDirection(); };
-  document.getElementById('dir-centre').onchange = function(ev) { state.dirCentre = ev.target.value || null; renderDirection(); };
-  document.getElementById('dir-commercial').onchange = function(ev) { state.dirCommercial = ev.target.value || null; renderDirection(); };
-  document.querySelectorAll('.dir-periode-btn').forEach(function(btn) {
-    btn.onclick = function() {
-      var v = btn.getAttribute('data-dir-periode');
-      state.dirPeriode = v;
-      if (v === 'day') state.dirDate = null;
-      if (v === 'custom' && !state.dirFrom) {
-        var n = new Date();
-        state.dirFrom = n.getFullYear() + '-' + String(n.getMonth() + 1).padStart(2, '0') + '-01';
-        state.dirTo = n.getFullYear() + '-' + String(n.getMonth() + 1).padStart(2, '0') + '-' + String(n.getDate()).padStart(2, '0');
-      }
-      renderDirection();
-    };
-  });
-  container.querySelectorAll('[data-dir-open]').forEach(function(btn) {
-    btn.onclick = function() { openModal(btn.getAttribute('data-dir-open')); };
-  });
-  container.querySelectorAll('[data-dir-list]').forEach(function(el) {
-    el.onclick = function() { dirShowList(el.getAttribute('data-dir-list')); };
-  });
-}
 
 /* ============================================================================
  * GESTION CENTRE
@@ -5821,7 +6203,6 @@ function renderModal() {
         </section>
         `;
       })() : ''}
-
 
 
       <!-- Pipeline -->
