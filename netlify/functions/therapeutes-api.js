@@ -127,6 +127,14 @@ const CHAMP_PROXIMITE = 'Habite à proximité';
 const CHAMP_VENUE_HEBDO = 'Peut venir chaque semaine';
 const CHAMP_ANTECEDENTS = 'Antécédents médicaux';
 
+/* Le pense-bête de la thérapeute : « je la rappelle mardi à 14 h ». Il ne
+ * ressemble qu'à « Prochain rappel », et c'est justement pour ça qu'il est à
+ * part. « Prochain rappel » appartient au bureau et classe la fiche dans la
+ * pile d'appels ; celui-ci ne classe rien, ne déclenche rien, n'est lu par
+ * aucune automatisation. Il s'écrit et se lit sur la fiche, point.
+ * Demandé le 1er déc. 2026. */
+const CHAMP_RAPPEL_THERAPEUTE = 'Rappel thérapeute';
+
 // Les seules suites qu'une thérapeute peut donner à un appel. Elle envoie une
 // clé de cette table, jamais un statut : c'est ici, et nulle part ailleurs,
 // qu'on décide ce que la clé vaut dans Airtable.
@@ -161,6 +169,7 @@ const CHAMPS_LUS = [
   'Prochain rappel', 'Commentaire interne', 'Bilan placé le : ', 'Statut changé le',
   'Note vocale envoyée', 'SMS R2 envoyé', 'SMS R3 envoyé', '1er Appel 2e essai',
   'Habite à proximité', 'Peut venir chaque semaine', 'Antécédents médicaux',
+  CHAMP_RAPPEL_THERAPEUTE,
   'Appel 1 thérapeute', 'Appel 2 thérapeute', 'Appel 3 thérapeute',
   'Quand pouvons-nous vous appelez ? ', 'Objectif principal ?',
   'Combien de kilos souhaitez-vous perdre ?', 'Quel est votre principal problème aujourd\'hui?',
@@ -179,6 +188,7 @@ const CHAMPS_ECRITURE = {
   habiteProximite: CHAMP_PROXIMITE,
   venueHebdo: CHAMP_VENUE_HEBDO,
   antecedents: CHAMP_ANTECEDENTS,
+  rappelTherapeute: CHAMP_RAPPEL_THERAPEUTE,
 };
 
 const JSON_HEADERS = {
@@ -251,6 +261,7 @@ function versProspect(r) {
     habiteProximite: !!f[CHAMP_PROXIMITE],
     venueHebdo: !!f[CHAMP_VENUE_HEBDO],
     antecedents: f[CHAMP_ANTECEDENTS] || '',
+    rappelTherapeute: f[CHAMP_RAPPEL_THERAPEUTE] || null,
     commentaire: f['Commentaire interne'] || '',
     formulaire: {
       quand: f['Quand pouvons-nous vous appelez ? '] || '',

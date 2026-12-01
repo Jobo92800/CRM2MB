@@ -790,6 +790,9 @@ var etat = {
   habiteProximite: false,
   venueHebdo: false,
   antecedents: '',
+  // « À rappeler le » : le pense-bête de la thérapeute, tel qu'il est dans le
+  // champ de date à l'écran. Il s'enregistre tout seul, sans l'appel.
+  rappelTherapeute: '',
   // « Ce qu'il faut retenir », tel qu'elle le tape : la fiche est redessinée à
   // chaque relecture de la liste, et ce qui ne vit qu'à l'écran disparaît avec.
   notes: '',
@@ -1150,6 +1153,11 @@ function dessinerListe() {
         // fiche : on ne rappelle pas une cliente de la même façon selon qu'on
         // lui a déjà parlé soi-même ou qu'une collègue s'en est occupée.
         (derniere ? '<span class="etiquette et-factuelle">par ' + echapper(derniere.qui) + '</span>' : '') +
+        // Le pense-bête du centre se voit sans ouvrir la fiche, mais il ne
+        // change pas l'ordre de la liste : ce n'est pas une urgence du process.
+        (p.rappelTherapeute
+          ? '<span class="etiquette et-douce">À rappeler le ' + echapper(formatDateHeure(p.rappelTherapeute)) + '</span>'
+          : '') +
       '</div>' +
       '</button>';
   }).join('');
@@ -1176,6 +1184,7 @@ function selectionner(id) {
   etat.habiteProximite = !!p.habiteProximite;
   etat.venueHebdo = !!p.venueHebdo;
   etat.antecedents = p.antecedents || '';
+  etat.rappelTherapeute = pourChampDate(p.rappelTherapeute);
   etat.notes = p['notes' + prochainCycle(p)] || '';
   etat.noteBrouillon = null;
   dessinerListe();
@@ -1594,6 +1603,96 @@ async function enregistrerNote(n) {
   }
 }
 
+/* ------------------------------------------------- « À rappeler le » du centre
+ *
+ * Un pense-bête, et rien de plus. La thérapeute a eu quelqu'un au téléphone,
+ * on lui a dit « rappelez-moi mardi vers 14 h » : elle le note ici.
+ *
+ * Ce rappel ne touche à rien d'autre. Il ne change pas le statut, ne classe
+ * pas la fiche, ne la fait pas remonter dans la liste, n'est lu par aucune
+ * automatisation et n'a rien à voir avec le « Prochain rappel » du bureau ni
+ * avec le rendez-vous Calendly — ces deux-là pilotent le process, celui-ci
+ * sert juste à ne pas oublier. C'est pour ça qu'il a son propre champ dans
+ * Airtable (« Rappel thérapeute ») et son propre bouton : il s'enregistre
+ * seul, sans passer par l'appel, parce qu'on peut vouloir le poser ou le
+ * corriger sans rien avoir à déclarer. Demandé le 1er déc. 2026. */
+function blocRappelTherapeute(p) {
+  var enregistre = pourChampDate(p.rappelTherapeute);
+  var change = etat.rappelTherapeute !== enregistre;
+  return '<div class="carte">' +
+    '<p class="surtitre-carte">À rappeler le</p>' +
+    (p.rappelTherapeute
+      ? '<p class="titre-4" style="margin:0 0 var(--space-4);">' +
+          echapper(formatDateHeure(p.rappelTherapeute)) + '</p>'
+      : '<p class="petit" style="margin:0 0 var(--space-4);">Aucun rappel noté.</p>') +
+    '<input id="champ-rappel-ther" class="champ" type="datetime-local" value="' +
+      echapper(etat.rappelTherapeute) + '">' +
+    '<div style="display:flex; gap:var(--space-2); align-items:center; margin-top:var(--space-3); flex-wrap:wrap;">' +
+      '<button type="button" id="btn-rappel-ok" class="bouton-note"' + (change ? '' : ' disabled') + '>' +
+        'Enregistrer le rappel</button>' +
+      (p.rappelTherapeute
+        ? '<button type="button" id="btn-rappel-vider" class="lien-note" style="margin-top:0;">Effacer</button>'
+        : '') +
+    '</div>' +
+    '<p class="petit" style="margin:var(--space-3) 0 0;">Pour vous, et pour vos collègues du centre. ' +
+      'Ce rappel ne change rien à sa place dans la liste ni à son statut.</p>' +
+    '</div>';
+}
+
+function dessinerRappelTherapeute() {
+  var zone = document.getElementById('rappel-therapeute');
+  if (!zone || !etat.selection) return;
+  zone.innerHTML = blocRappelTherapeute(etat.selection);
+  brancherRappelTherapeute();
+}
+
+function brancherRappelTherapeute() {
+  var champ = document.getElementById('champ-rappel-ther');
+  if (!champ) return;
+  var bouton = document.getElementById('btn-rappel-ok');
+  champ.oninput = function () {
+    etat.rappelTherapeute = champ.value;
+    if (bouton) bouton.disabled = etat.rappelTherapeute === pourChampDate(etat.selection.rappelTherapeute);
+  };
+  if (bouton) bouton.onclick = function () { enregistrerRappelTherapeute(etat.rappelTherapeute); };
+  var vider = document.getElementById('btn-rappel-vider');
+  if (vider) vider.onclick = function () { enregistrerRappelTherapeute(''); };
+}
+
+/* On n'envoie que ce champ : ni date d'appel, ni statut, ni suite. Une valeur
+ * vide l'efface — Airtable accepte null sur une date. */
+async function enregistrerRappelTherapeute(valeur) {
+  var p = etat.selection;
+  if (!p || etat.envoiEnCours) return;
+  var quand = null;
+  if (valeur) {
+    var d = new Date(valeur);
+    if (isNaN(d.getTime())) { message('Date illisible', 'erreur'); return; }
+    quand = d.toISOString();
+  }
+
+  var bouton = document.getElementById('btn-rappel-ok');
+  etat.envoiEnCours = true;
+  if (bouton) { bouton.disabled = true; bouton.textContent = 'Enregistrement…'; }
+  try {
+    var data = await api('modifier', { recordId: p.id, modifs: { rappelTherapeute: quand } });
+    var maj = data.prospect;
+    var i = etat.prospects.findIndex(function (x) { return x.id === maj.id; });
+    if (i >= 0) etat.prospects[i] = maj;
+    etat.selection = maj;
+    etat.rappelTherapeute = pourChampDate(maj.rappelTherapeute);
+    message(quand ? 'Rappel noté pour le ' + formatDateHeure(quand) : 'Rappel effacé');
+    dessinerRappelTherapeute();
+    dessinerListe();
+    dessinerFiche();
+  } catch (e) {
+    message(e.message || 'Le rappel n\'a pas pu être enregistré', 'erreur');
+    if (bouton) { bouton.disabled = false; bouton.textContent = 'Enregistrer le rappel'; }
+  } finally {
+    etat.envoiEnCours = false;
+  }
+}
+
 function dessinerFiche() {
   var conteneur = document.getElementById('fiche');
   var p = etat.selection;
@@ -1630,6 +1729,9 @@ function dessinerFiche() {
           echapper(et.texte) + '</span>' +
         (p.soin ? '<span class="etiquette et-profond">' + echapper(p.soin) + '</span>' : '') +
         (p.source ? '<span class="etiquette et-profond">' + echapper(p.source) + '</span>' : '') +
+        (p.rappelTherapeute
+          ? '<span class="etiquette et-profond">À rappeler le ' + echapper(formatDateHeure(p.rappelTherapeute)) + '</span>'
+          : '') +
       '</div>' +
       '<h1>' + echapper(prenom) + (nomFamille ? ' <b>' + echapper(nomFamille) + '</b>' : '') + '</h1>' +
       (tel
@@ -1655,6 +1757,7 @@ function dessinerFiche() {
     blocFormulaire(p) +
     blocVerifications(p) +
     '<div id="historique">' + blocHistorique(p) + '</div>' +
+    '<div id="rappel-therapeute">' + blocRappelTherapeute(p) + '</div>' +
 
     // -------- Saisie de l'appel
     '<div class="carte">' +
@@ -1716,6 +1819,7 @@ function dessinerFiche() {
   document.getElementById('btn-enregistrer').onclick = enregistrerAppel;
   brancherBoutonMessage();
   brancherHistorique();
+  brancherRappelTherapeute();
 
   Array.prototype.forEach.call(conteneur.querySelectorAll('[data-essai]'), function (b) {
     b.onclick = function () {
@@ -1963,6 +2067,7 @@ async function enregistrerAppel() {
     etat.habiteProximite = !!maj.habiteProximite;
     etat.venueHebdo = !!maj.venueHebdo;
     etat.antecedents = maj.antecedents || '';
+    etat.rappelTherapeute = pourChampDate(maj.rappelTherapeute);
     etat.notes = maj['notes' + prochainCycle(maj)] || '';
     etat.noteBrouillon = null;
 

@@ -186,6 +186,8 @@ changement — bureau, centre, automatisation, saisie directe dans la table — 
 rempli rétroactivement à sa création, d'après l'historique des révisions. Aucune des deux
 applications ne l'écrit, et aucune ne le peut.
 
+`Rappel thérapeute` a rejoint `CHAMPS_LUS` et `CHAMPS_ECRITURE` le 1er déc. 2026.
+
 Jamais envoyés au navigateur : montant de cure, thérapeute, champs webinaire, Calendly, et tout
 ce qui ne figure pas dans `CHAMPS_LUS`.
 
@@ -371,6 +373,37 @@ ouvrir.
 deux dans le même appel reviendrait à multiplier les relances, ce que le livret interdit. Le texte
 dort dans `MESSAGES.injoignable` et se lit dans le PDF : il attend qu'on décide qui l'envoie, le
 bureau ou le centre si on lui ouvre le statut.
+
+### « À rappeler le » — le pense-bête du centre
+
+Depuis le 1er déc. 2026, la fiche porte une carte **« À rappeler le »** : un champ de date et
+d'heure que la thérapeute remplit quand elle a eu quelqu'un au téléphone et qu'on lui a dit
+« rappelez-moi mardi vers 14 h ».
+
+**Ce rappel n'est branché sur rien.** Il ne change pas le statut, ne classe pas la fiche, ne la
+fait pas remonter dans la liste, n'entre dans aucun tri ni aucune pastille, et aucune
+automatisation ne le lit. Il n'a rien à voir avec les deux autres dates du même nom :
+
+| | À qui il appartient | Ce qu'il déclenche |
+| --- | --- | --- |
+| `Prochain rappel` | au bureau | classe la fiche dans la pile d'appels (`priorite()`), effacé par `arappeler` et par `bilan` |
+| `RDV Calendly` | au tunnel d'inscription | le rendez-vous téléphonique avec une commerciale |
+| `Rappel thérapeute` | **au centre** | rien : il s'affiche, c'est tout |
+
+C'est pour cette raison qu'il a son propre champ Airtable, `Rappel thérapeute`
+(`fldrvGRQdrn7BG8Mk`, date-heure, Europe/Paris) : le mélanger à `Prochain rappel` aurait fait
+dormir des fiches dans la pile d'appels sans que personne l'ait demandé.
+
+**Il s'enregistre seul.** La carte a son propre bouton « Enregistrer le rappel » et son lien
+« Effacer », sur le modèle de la correction d'une note : la requête ne porte que
+`rappelTherapeute`, sans date d'appel, sans statut, sans suite — donc sans marque
+`Appel N depuis centre` ni signature. On peut poser ou corriger la date sans avoir d'appel à
+déclarer, et le bouton reste grisé tant que rien n'a changé. Une valeur vide envoie `null`, qui
+efface le champ.
+
+**Où il se voit** : en étiquette dans l'en-tête de la fiche, en étiquette mauve sur la carte de la
+liste (sans changer l'ordre), et dans la carte elle-même. Les collègues du même centre le voient
+aussi — c'est le rappel du centre, pas celui d'une personne.
 
 ### Ce qu'il faut vérifier
 
@@ -598,8 +631,10 @@ l'ancien code cesse de fonctionner au redéploiement, sans toucher à Airtable.
   des appels entrants.
 - La thérapeute ne peut pas poser de date de RDV au centre : elle place le bilan, le bureau
   fixe l'horaire.
-- **Elle ne peut toujours pas programmer de rappel daté.** La carte « À rappeler » revenue le
-  6 nov. 2026 pose le statut sans heure : rien ne part dans l'agenda des commerciales depuis un
-  centre, et la carte « Calendly pris » reste retirée. À rouvrir si le besoin revient : la
-  mécanique de la date est intacte côté serveur (`SUITES`, champ `date`).
+- **Elle ne peut toujours rien programmer dans l'agenda du bureau.** La carte « À rappeler »
+  revenue le 6 nov. 2026 pose le statut sans heure, et la carte « Calendly pris » reste retirée :
+  rien ne part dans l'agenda des commerciales depuis un centre. Le « À rappeler le » du
+  1er déc. 2026 ne change pas cela — c'est un pense-bête du centre, dans son propre champ, que le
+  process ne lit pas. À rouvrir si le besoin revient : la mécanique de la date est intacte côté
+  serveur (`SUITES`, champ `date`).
 - Le statut n'est pas affiché sur les cartes de la liste, seulement sur la fiche ouverte.
