@@ -421,6 +421,7 @@
       <select id="choix-prenom-barre" class="champ-barre"></select>
       <input id="champ-prenom-barre" class="champ-barre cache" type="text" maxlength="40" placeholder="Votre prénom">
       <span class="jeton-centre"><span class="pastille"></span><span id="nom-centre"></span></span>
+      <button id="bouton-stats" class="lien-barre">Mes résultats</button>
       <button id="bouton-docs" class="lien-barre">Documents</button>
       <span id="age-liste" class="age-liste"></span>
       <button id="bouton-rafraichir" class="lien-barre">Actualiser</button>
@@ -472,6 +473,25 @@
     </div>
     <div id="docs-onglets" class="doc-onglets"></div>
     <div id="docs-corps"></div>
+  </div>
+</div>
+
+<!-- ======================= Les résultats du centre ======================= -->
+<!-- Ce que le centre a fait, et les fiches des clientes qu'il a envoyées au
+     bilan. Le serveur ne renvoie que ce centre : rien d'un autre n'arrive ici. -->
+<div id="stats" class="voile cache" role="dialog" aria-modal="true" aria-labelledby="stats-titre">
+  <div class="carte-doc">
+    <div class="doc-entete">
+      <div>
+        <p class="surtitre-carte" style="margin:0 0 4px;">Votre centre</p>
+        <h2 id="stats-titre" class="titre-3" style="margin:0;"></h2>
+        <p id="stats-phrase" class="petit" style="margin:var(--space-2) 0 0;"></p>
+      </div>
+      <div class="doc-actions">
+        <button type="button" id="bouton-fermer-stats" class="lien-fermer">Fermer</button>
+      </div>
+    </div>
+    <div id="stats-corps"></div>
   </div>
 </div>
 
@@ -797,6 +817,15 @@ var etat = {
   // chaque relecture de la liste, et ce qui ne vit qu'à l'écran disparaît avec.
   notes: '',
   noteBrouillon: null,    // la note d'un ancien appel en cours de correction
+
+  // « Mes résultats » : ce que le serveur a renvoyé pour le centre, et ce que
+  // l'écran affiche en ce moment. Rien n'est calculé ici.
+  stats: null,
+  statsPeriode: 'mois',
+  statsQui: 'moi',        // 'moi' = les bilans signés de son prénom, 'centre' = tous
+  statsFiche: null,       // la fiche cliente ouverte en lecture seule
+  statsEnCours: false,
+  statsErreur: '',
 
   envoiEnCours: false,
   derniereLecture: null,  // heure de la dernière réponse d'Airtable, en ms
@@ -2104,6 +2133,321 @@ async function enregistrerAppel() {
  * en train d'écrire une note, ou avoir quelqu'un au téléphone. */
 var signaturePage = null;
 
+
+/* ============================================================================
+ * LES RÉSULTATS DU CENTRE — demandé le 3 déc. 2026
+ *
+ * Ce que la thérapeute voit de son travail, et les fiches des clientes qu'elle
+ * a envoyées au bilan. Le navigateur ne choisit rien : il demande « stats » au
+ * serveur, qui déduit le centre du code et ne renvoie que ce centre-là. Aucun
+ * chiffre d'un autre centre n'arrive jusqu'ici, même caché.
+ * ========================================================================== */
+
+function euro(v) {
+  return (v || 0).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 });
+}
+// Une prime se paie au centime.
+function euroCentimes(v) {
+  return (v || 0).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR',
+    minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+function pourcent(num, den) {
+  return den > 0 ? Math.round(num / den * 100) + '%' : '—';
+}
+function memePrenom(a, b) {
+  return (a || '').trim().toLowerCase() === (b || '').trim().toLowerCase();
+}
+
+var PERIODES_STATS = [
+  { cle: 'mois', libelle: 'Ce mois-ci' },
+  { cle: 'moisdernier', libelle: 'Mois dernier' },
+  { cle: '30j', libelle: '30 derniers jours' },
+  { cle: 'tout', libelle: 'Depuis le début' },
+];
+
+function statsOuvertes() {
+  return !document.getElementById('stats').classList.contains('cache');
+}
+
+function ouvrirStats() {
+  document.getElementById('stats').classList.remove('cache');
+  document.body.style.overflow = 'hidden';
+  dessinerStats();
+  if (!etat.stats) chargerStats();
+}
+
+function fermerStats() {
+  document.getElementById('stats').classList.add('cache');
+  document.body.style.overflow = '';
+  etat.statsFiche = null;
+}
+
+async function chargerStats() {
+  etat.statsEnCours = true;
+  dessinerStats();
+  try {
+    etat.stats = await api('stats', { periode: etat.statsPeriode });
+  } catch (e) {
+    etat.stats = null;
+    etat.statsErreur = e.message || 'Chargement impossible';
+  }
+  etat.statsEnCours = false;
+  dessinerStats();
+}
+
+/* ---- Les morceaux de l'écran ---- */
+
+function statsTuile(valeur, libelle, teinte) {
+  return '<div style="background:' + teinte + ';border-radius:var(--radius-champ);padding:var(--space-4);text-align:center;">' +
+    '<p style="font:600 26px/30px var(--font-sans);margin:0;">' + valeur + '</p>' +
+    '<p class="petit" style="margin:4px 0 0;">' + libelle + '</p>' +
+  '</div>';
+}
+
+function statsBandeau(t, crm) {
+  // Cinq blocs de même forme : sur un téléphone ils se rangent deux par ligne,
+  // sur un ordinateur ils tiennent sur une seule.
+  function bloc(valeur, libelle, sous) {
+    return '<div style="flex:1 1 104px;min-width:104px;">' +
+      '<p class="surtitre-carte" style="color:rgba(255,255,255,.75);margin:0;">' + libelle + '</p>' +
+      '<p style="font:300 28px/32px var(--font-sans);margin:2px 0 0;color:#fff;">' + valeur + '</p>' +
+      '<p class="petit" style="color:rgba(255,255,255,.75);margin:2px 0 0;">' + sous + '</p>' +
+    '</div>';
+  }
+  return '<div class="carte-identite" style="padding:var(--space-5);">' +
+    '<div style="display:flex;flex-wrap:wrap;gap:var(--space-5);align-items:flex-end;">' +
+      bloc(t.appels, 'Appels passés', t.fiches + ' personne' + (t.fiches > 1 ? 's' : '') + ' appelée' + (t.fiches > 1 ? 's' : '')) +
+      bloc(t.jointes, 'Personnes jointes', pourcent(t.jointes, t.appels) + ' des appels') +
+      bloc(t.bilans, 'Bilans placés', pourcent(t.bilans, t.fiches) + ' des personnes appelées') +
+      (crm === 'ok'
+        ? bloc(t.cures, 'Cures vendues', euro(t.ca) + ' de cures') +
+          bloc(euroCentimes(t.prime), 'Primes du centre', '2 % du HT de la 1re cure')
+        : '') +
+    '</div>' +
+  '</div>';
+}
+
+function statsTableau(liste, crm) {
+  if (!liste.length) {
+    return '<p class="petit" style="margin:var(--space-4) 0 0;">Aucun appel enregistré sur cette période.</p>';
+  }
+  var colonnes = '<tr style="text-align:left;">' +
+    ['Thérapeute', 'Appels', 'Jointes', 'Réponse', 'Bilans', 'Cures', 'CA', 'Prime']
+      .filter(function (h) { return crm === 'ok' || ['Cures', 'CA', 'Prime'].indexOf(h) < 0; })
+      .map(function (h, i) {
+        return '<th class="petit" style="padding:6px 10px;font-weight:600;' + (i ? 'text-align:right;' : '') + '">' + h + '</th>';
+      }).join('') + '</tr>';
+
+  var lignes = liste.map(function (g) {
+    var moi = memePrenom(g.nom, etat.prenom);
+    var fond = moi ? 'background:var(--rose-wash);' : '';
+    return '<tr style="' + fond + 'border-top:1px solid var(--filet);">' +
+      '<td style="padding:8px 10px;font-weight:' + (moi ? '600' : '500') + ';">' + echapper(g.nom) +
+        (moi ? ' <span class="etiquette et-douce">vous</span>' : '') +
+        (g.signe ? '' : ' <span class="petit">(appels sans prénom)</span>') + '</td>' +
+      '<td style="padding:8px 10px;text-align:right;">' + g.appels + '</td>' +
+      '<td style="padding:8px 10px;text-align:right;">' + g.jointes + '</td>' +
+      '<td style="padding:8px 10px;text-align:right;">' + pourcent(g.jointes, g.appels) + '</td>' +
+      '<td style="padding:8px 10px;text-align:right;font-weight:600;">' + g.bilans + '</td>' +
+      (crm === 'ok'
+        ? '<td style="padding:8px 10px;text-align:right;">' + g.cures + '</td>' +
+          '<td style="padding:8px 10px;text-align:right;">' + euro(g.ca) + '</td>' +
+          '<td style="padding:8px 10px;text-align:right;font-weight:600;color:' + (g.prime < 0 ? 'var(--erreur)' : 'var(--succes)') + ';">' +
+            (g.primeCures || g.primeReprise ? euroCentimes(g.prime) : '—') + '</td>'
+        : '') +
+    '</tr>';
+  }).join('');
+
+  return '<div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;min-width:520px;">' +
+    '<thead>' + colonnes + '</thead><tbody>' + lignes + '</tbody></table></div>';
+}
+
+function statsListeBilans(s) {
+  var tous = s.bilans || [];
+  var miens = tous.filter(function (b) { return memePrenom(b.par, etat.prenom); });
+  var liste = etat.statsQui === 'centre' ? tous : miens;
+
+  var bascule =
+    '<div class="doc-onglets" style="margin:var(--space-3) 0;">' +
+      '<button type="button" class="filtre onglet-doc" aria-pressed="' + (etat.statsQui === 'moi') + '" data-stats-qui="moi">Les miennes · ' + miens.length + '</button>' +
+      '<button type="button" class="filtre onglet-doc" aria-pressed="' + (etat.statsQui === 'centre') + '" data-stats-qui="centre">Tout le centre · ' + tous.length + '</button>' +
+    '</div>';
+
+  if (!liste.length) {
+    return bascule + '<p class="petit" style="margin:0;">' +
+      (etat.statsQui === 'moi'
+        ? 'Aucun bilan placé à votre nom sur cette période. Les bilans comptent pour la thérapeute du dernier appel enregistré sur la fiche.'
+        : 'Aucun bilan placé depuis le centre sur cette période.') + '</p>';
+  }
+
+  var lignes = liste.map(function (b) {
+    var p = b.prospect;
+    var nom = ((p.prenom || '') + ' ' + (p.nom || '')).trim() || 'Sans nom';
+    return '<button type="button" class="carte-prospect" data-stats-fiche="' + echapper(p.id) + '" style="width:100%;text-align:left;">' +
+      '<div style="display:flex;justify-content:space-between;gap:var(--space-3);align-items:baseline;flex-wrap:wrap;">' +
+        '<span style="font-weight:600;">' + echapper(nom) + '</span>' +
+        '<span class="petit">' + (b.quand ? echapper(formatDate(b.quand)) : '—') + '</span>' +
+      '</div>' +
+      '<div class="rangee-etiquettes" style="margin-top:6px;">' +
+        (p.statut ? '<span class="etiquette et-statut">' + echapper(p.statut) + '</span>' : '') +
+        (p.soin ? '<span class="etiquette et-douce">' + echapper(p.soin) + '</span>' : '') +
+        (b.par ? '<span class="etiquette et-factuelle">' + echapper(b.par) + '</span>' : '') +
+        (p.bilanLe ? '<span class="etiquette et-mesure">RDV ' + echapper(formatDateHeure(p.bilanLe)) + '</span>' : '') +
+      '</div>' +
+    '</button>';
+  }).join('');
+
+  var trop = s.bilansTotal > tous.length
+    ? '<p class="mention" style="margin:var(--space-3) 0 0;">Les ' + tous.length + ' plus récents sur ' + s.bilansTotal + ' : resserrez la période pour voir les autres.</p>'
+    : '';
+
+  return bascule + '<div style="display:flex;flex-direction:column;gap:var(--space-2);max-height:46vh;overflow-y:auto;">' + lignes + '</div>' + trop;
+}
+
+/* La fiche d'une cliente déjà passée au bilan : en lecture seule. Elle n'est
+ * plus dans la pile d'appels, il n'y a donc rien à y enregistrer — on la relit
+ * avant qu'elle vienne au centre, c'est tout. */
+function statsFiche(p, par) {
+  var nom = ((p.prenom || '') + ' ' + (p.nom || '')).trim() || 'Sans nom';
+  function ligne(libelle, valeur) {
+    if (!valeur) return '';
+    return '<div style="display:flex;justify-content:space-between;gap:var(--space-4);padding:6px 0;border-top:1px solid var(--filet);">' +
+      '<span class="petit">' + libelle + '</span><span style="text-align:right;">' + valeur + '</span></div>';
+  }
+  var notes = [
+    { t: '1er appel', v: p.notes1 },
+    { t: '2ème appel', v: p.notes2 },
+    { t: '3ème appel', v: p.notes3 },
+  ].filter(function (x) { return x.v; });
+
+  return '<div class="carte-identite" style="padding:var(--space-5);">' +
+      '<p class="surtitre-carte" style="color:rgba(255,255,255,.75);margin:0;">Fiche cliente · lecture seule</p>' +
+      '<h1 style="margin:var(--space-2) 0 0;">' + echapper(nom) + '</h1>' +
+      (p.telephone
+        ? '<a class="bouton-appel" href="tel:' + echapper(p.telephone) + '" style="margin-top:var(--space-4);">' + echapper(formatTel(p.telephone)) + '</a>'
+        : '') +
+    '</div>' +
+    '<div class="carte" style="margin-top:var(--space-4);">' +
+      '<p class="surtitre-carte">Le bilan</p>' +
+      ligne('Posé par', par ? echapper(par) : '—') +
+      ligne('Rendez-vous au centre', p.bilanLe ? echapper(formatDateHeure(p.bilanLe)) : '—') +
+      ligne('Statut aujourd\'hui', p.statut ? echapper(p.statut) : '—') +
+      ligne('Soin', p.soin ? echapper(p.soin) : '') +
+      ligne('Habite à proximité', p.habiteProximite ? 'Oui' : '') +
+      ligne('Peut venir chaque semaine', p.venueHebdo ? 'Oui' : '') +
+      ligne('Antécédents médicaux', p.antecedents ? echapper(p.antecedents) : '') +
+    '</div>' +
+    (notes.length
+      ? '<div class="carte" style="margin-top:var(--space-4);">' +
+          '<p class="surtitre-carte">Ce qui a été dit au téléphone</p>' +
+          notes.map(function (x) {
+            return '<div class="cycle" style="margin-top:var(--space-3);">' +
+              '<p class="petit" style="margin:0 0 4px;">' + x.t + '</p>' +
+              '<p style="margin:0;white-space:pre-wrap;">' + echapper(x.v) + '</p></div>';
+          }).join('') +
+        '</div>'
+      : '') +
+    (p.formulaire && (p.formulaire.objectif || p.formulaire.kilos || p.formulaire.probleme)
+      ? '<div class="carte" style="margin-top:var(--space-4);">' +
+          '<p class="surtitre-carte">Ce qu\'elle a écrit au départ</p>' +
+          ligne('Objectif', p.formulaire.objectif ? echapper(p.formulaire.objectif) : '') +
+          ligne('Kilos à perdre', p.formulaire.kilos ? echapper(p.formulaire.kilos) : '') +
+          ligne('Son problème', p.formulaire.probleme ? echapper(p.formulaire.probleme) : '') +
+        '</div>'
+      : '');
+}
+
+function dessinerStats() {
+  var corps = document.getElementById('stats-corps');
+  var titre = document.getElementById('stats-titre');
+  var phrase = document.getElementById('stats-phrase');
+  if (!corps) return;
+
+  titre.textContent = etat.centre ? 'Les résultats de ' + etat.centre : 'Les résultats du centre';
+
+  // Une fiche ouverte prend tout l'écran : on y revient par « Retour ».
+  if (etat.statsFiche) {
+    var entree = (etat.stats && etat.stats.bilans || []).filter(function (b) { return b.prospect.id === etat.statsFiche; })[0];
+    phrase.textContent = '';
+    corps.innerHTML = entree
+      ? '<button type="button" id="stats-retour" class="bouton-tertiaire" style="margin-bottom:var(--space-4);">← Retour aux résultats</button>' +
+        statsFiche(entree.prospect, entree.par)
+      : '<p class="petit">Fiche introuvable.</p>';
+    var retour = document.getElementById('stats-retour');
+    if (retour) retour.onclick = function () { etat.statsFiche = null; dessinerStats(); };
+    return;
+  }
+
+  var pastilles = PERIODES_STATS.map(function (x) {
+    return '<button type="button" class="filtre onglet-doc" aria-pressed="' + (etat.statsPeriode === x.cle) +
+      '" data-stats-periode="' + x.cle + '">' + x.libelle + '</button>';
+  }).join('');
+
+  if (etat.statsEnCours) {
+    phrase.textContent = '';
+    corps.innerHTML = '<div class="doc-onglets">' + pastilles + '</div><p class="petit">Calcul en cours…</p>';
+    brancherStats();
+    return;
+  }
+  if (!etat.stats) {
+    phrase.textContent = '';
+    corps.innerHTML = '<div class="doc-onglets">' + pastilles + '</div>' +
+      '<p class="petit" style="color:var(--erreur);">' + echapper(etat.statsErreur || 'Chargement impossible.') + '</p>' +
+      '<button type="button" id="stats-reessayer" class="bouton-tertiaire" style="margin-top:var(--space-3);">Réessayer</button>';
+    brancherStats();
+    var re = document.getElementById('stats-reessayer');
+    if (re) re.onclick = chargerStats;
+    return;
+  }
+
+  var s = etat.stats;
+  phrase.textContent = s.libelle + ' · seuls les appels passés depuis votre centre comptent ici.';
+
+  var alerteCrm = '';
+  if (s.crmNews === 'noaccess') {
+    alerteCrm = '<p class="alerte" style="margin:var(--space-4) 0 0;">Les cures, le CA et les primes ne s\'affichent pas : le serveur n\'a pas encore accès à la base CRM News. Le bureau doit l\'ajouter aux droits du jeton Airtable.</p>';
+  } else if (s.crmNews === 'err') {
+    alerteCrm = '<p class="alerte" style="margin:var(--space-4) 0 0;">Les cures, le CA et les primes n\'ont pas pu être lus cette fois. Réessayez dans un moment.</p>';
+  }
+
+  corps.innerHTML =
+    '<div class="doc-onglets">' + pastilles + '</div>' +
+    statsBandeau(s.total, s.crmNews) +
+    alerteCrm +
+    (s.tronque ? '<p class="mention" style="margin:var(--space-3) 0 0;">Beaucoup de fiches sur cette période : le calcul s\'arrête à 4 000. Choisissez une période plus courte pour un compte exact.</p>' : '') +
+    '<div class="carte" style="margin-top:var(--space-4);">' +
+      '<p class="surtitre-carte">L\'équipe du centre</p>' +
+      statsTableau(s.therapeutes, s.crmNews) +
+      (s.crmNews === 'ok'
+        ? '<p class="mention" style="margin:var(--space-4) 0 0;">La prime est de 2 % du montant HT de la 1re cure, due seulement si la même thérapeute a placé le bilan <b>et</b> vendu la cure, depuis le 1er novembre 2026. Un avoir en reprend 2 %. Le montant affiché est un calcul, pas un bulletin : c\'est le bureau qui arrête ce qui est versé.</p>'
+        : '') +
+    '</div>' +
+    '<div class="carte" style="margin-top:var(--space-4);">' +
+      '<p class="surtitre-carte">Les bilans placés</p>' +
+      '<p class="petit" style="margin:4px 0 0;">Les clientes que vous avez envoyées au centre. Cliquez une ligne pour relire sa fiche.</p>' +
+      statsListeBilans(s) +
+    '</div>';
+
+  brancherStats();
+}
+
+function brancherStats() {
+  var corps = document.getElementById('stats-corps');
+  if (!corps) return;
+  corps.querySelectorAll('[data-stats-periode]').forEach(function (b) {
+    b.onclick = function () {
+      etat.statsPeriode = b.getAttribute('data-stats-periode');
+      chargerStats();
+    };
+  });
+  corps.querySelectorAll('[data-stats-qui]').forEach(function (b) {
+    b.onclick = function () { etat.statsQui = b.getAttribute('data-stats-qui'); dessinerStats(); };
+  });
+  corps.querySelectorAll('[data-stats-fiche]').forEach(function (b) {
+    b.onclick = function () { etat.statsFiche = b.getAttribute('data-stats-fiche'); dessinerStats(); };
+  });
+}
+
 async function verifierVersion() {
   try {
     var res = await fetch(location.pathname, { method: 'HEAD', cache: 'no-store' });
@@ -2302,6 +2646,9 @@ function quitter() {
   document.getElementById('bouton-quitter').onclick = quitter;
   document.getElementById('bouton-rafraichir').onclick = function () { charger(true); };
   document.getElementById('bouton-maj').onclick = function () { location.reload(); };
+  document.getElementById('bouton-stats').onclick = ouvrirStats;
+  document.getElementById('bouton-fermer-stats').onclick = fermerStats;
+  document.getElementById('stats').onclick = function (e) { if (e.target === this) fermerStats(); };
   document.getElementById('bouton-docs').onclick = ouvrirDocs;
   document.getElementById('bouton-fermer-docs').onclick = fermerDocs;
   document.getElementById('docs-onglets').onclick = function (e) {
@@ -2315,6 +2662,7 @@ function quitter() {
     if (e.target === this) fermerDocs();
   };
   document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && statsOuvertes()) fermerStats();
     if (e.key === 'Escape' && docsOuverts()) fermerDocs();
   });
   document.getElementById('champ-recherche').oninput = function (e) {

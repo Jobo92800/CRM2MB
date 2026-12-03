@@ -187,6 +187,8 @@ rempli rétroactivement à sa création, d'après l'historique des révisions. A
 applications ne l'écrit, et aucune ne le peut.
 
 `Rappel thérapeute` a rejoint `CHAMPS_LUS` et `CHAMPS_ECRITURE` le 1er déc. 2026.
+`Appel 1/2/3 depuis centre` et `Date Bilan Placé` ont rejoint `CHAMPS_LUS` le 3 déc. 2026, pour
+« Les résultats du centre ».
 
 Jamais envoyés au navigateur : montant de cure, thérapeute, champs webinaire, Calendly, et tout
 ce qui ne figure pas dans `CHAMPS_LUS`.
@@ -404,6 +406,47 @@ efface le champ.
 **Où il se voit** : en étiquette dans l'en-tête de la fiche, en étiquette mauve sur la carte de la
 liste (sans changer l'ordre), et dans la carte elle-même. Les collègues du même centre le voient
 aussi — c'est le rappel du centre, pas celui d'une personne.
+
+### « Les résultats du centre » — ses chiffres, et ses fiches de bilan
+
+Demandé le 3 décembre 2026. Un bouton **« Mes résultats »** dans la barre ouvre un panneau qui
+montre au centre ce qu'il a fait : appels passés, personnes jointes, bilans placés, cures vendues,
+CA des cures et primes, pour la période choisie (ce mois-ci, mois dernier, 30 jours, depuis le
+début). Un tableau donne la même chose thérapeute par thérapeute, la ligne de celle qui est
+connectée en surbrillance. Dessous, **les bilans qu'elle a placés** : une liste cliquable qui ouvre
+la fiche de la cliente **en lecture seule** — ces fiches ont quitté la pile d'appels, il n'y a plus
+rien à y enregistrer, on les relit avant que la personne vienne au centre.
+
+**Un centre ne voit que son centre, et c'est le serveur qui le garantit.** Le navigateur envoie
+`action: "stats"` et rien d'autre : le centre est déduit du code, et les deux requêtes Airtable
+partent avec un filtre `{Centre}` construit ici. Aucun enregistrement d'un autre centre n'entre
+dans le calcul, donc aucun n'en sort — pas même caché dans la réponse.
+
+Les règles de comptage sont les **jumelles de celles du CRM**, et doivent le rester, sinon le
+centre et le bureau n'afficheront pas le même chiffre et c'est le bureau qui aura raison :
+
+| Ce qui est compté | La jumelle dans `index.html` |
+|---|---|
+| appels, jointes, bilans, cures | `therapStats()`, section « Dashboard thérapeutes » |
+| prime | `renderDirPrimesBloc()`, vue Direction |
+
+Un appel ne compte que s'il porte la trace « depuis centre ». Un bilan et une cure reviennent à la
+thérapeute du **dernier appel** de la fiche, à condition que ce dernier appel vienne d'un centre.
+La prime est de 2 % du HT de la 1re cure (montants CRM News en TTC, donc divisés par 1,2), due
+seulement si CRM News nomme **la même** thérapeute que celle du dernier appel — jamais sur une
+déduction — et seulement depuis le 1er novembre 2026. Un avoir en reprend 2 %.
+
+Le panneau dit en toutes lettres que **le montant affiché est un calcul, pas un bulletin** : c'est
+le bureau qui arrête ce qui est versé.
+
+**CRM News est une seconde base** (`appI97jEL2mSCg3Wc`, table `Clients`), lue elle aussi filtrée
+sur le centre. Si le jeton du serveur n'y a pas accès, le panneau reste lisible : les appels et les
+bilans s'affichent, les colonnes cures / CA / prime disparaissent, et un message dit au centre quoi
+demander au bureau. À vérifier en mise en service : le `AIRTABLE_PAT` de Netlify doit avoir la base
+CRM News dans ses droits, sinon ni le CA ni les primes n'apparaîtront.
+
+La lecture est plafonnée à 4 000 fiches par période ; au-delà le panneau le dit et invite à
+resserrer la période.
 
 ### Ce qu'il faut vérifier
 
@@ -638,3 +681,6 @@ l'ancien code cesse de fonctionner au redéploiement, sans toucher à Airtable.
   process ne lit pas. À rouvrir si le besoin revient : la mécanique de la date est intacte côté
   serveur (`SUITES`, champ `date`).
 - Le statut n'est pas affiché sur les cartes de la liste, seulement sur la fiche ouverte.
+- **« Les miennes » n'est pas un cloisonnement.** Le code est partagé par tout un centre et le
+  prénom n'est qu'une signature : la bascule « Les miennes / Tout le centre » est un confort de
+  lecture, pas une séparation entre collègues. Le cloisonnement, le vrai, est entre centres.

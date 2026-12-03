@@ -167,6 +167,10 @@ const CHAMPS_LUS = [
   'Répondu Appel 1', 'Répondu Appel 2', 'Répondu Appel 3',
   'R1 :Notes', 'R2 :Notes', 'R3 :Notes',
   'Prochain rappel', 'Commentaire interne', 'Bilan placé le : ', 'Statut changé le',
+  // Lus pour « Les résultats du centre » : la trace de l'appel passé depuis un
+  // centre, et le jour où le bilan a été posé.
+  'Appel 1 depuis centre', 'Appel 2 depuis centre', 'Appel 3 depuis centre',
+  'Date Bilan Placé',
   'Note vocale envoyée', 'SMS R2 envoyé', 'SMS R3 envoyé', '1er Appel 2e essai',
   'Habite à proximité', 'Peut venir chaque semaine', 'Antécédents médicaux',
   CHAMP_RAPPEL_THERAPEUTE,
@@ -248,6 +252,10 @@ function versProspect(r) {
     notes1: f['R1 :Notes'] || '',
     notes2: f['R2 :Notes'] || '',
     notes3: f['R3 :Notes'] || '',
+    depuisCentre1: !!f['Appel 1 depuis centre'],
+    depuisCentre2: !!f['Appel 2 depuis centre'],
+    depuisCentre3: !!f['Appel 3 depuis centre'],
+    dateBilanPlace: f[CHAMP_DATE_BILAN_PLACE] || null,
     therapeute1: f['Appel 1 thérapeute'] || '',
     therapeute2: f['Appel 2 thérapeute'] || '',
     therapeute3: f['Appel 3 thérapeute'] || '',
@@ -401,6 +409,342 @@ async function modifier(recordId, centre, modifs, therapeute) {
   return versProspect(data);
 }
 
+
+/* ============================================================================
+ * LES RÉSULTATS DU CENTRE — demandé le 3 déc. 2026
+ *
+ * Ce que la thérapeute voit de son travail : appels, bilans placés, cures,
+ * CA et prime. Tout est calculé ICI, et filtré sur le centre déduit du code :
+ * le navigateur ne choisit pas son périmètre, et aucun chiffre d'un autre
+ * centre ne quitte le serveur.
+ *
+ * Les règles sont les jumelles de celles du CRM, et doivent le rester :
+ *   · appels / bilans / cures  →  therapStats() dans index.html, section
+ *     « Dashboard thérapeutes ». Un appel ne compte que s'il porte la trace
+ *     « depuis centre » ; un bilan et une cure reviennent à la thérapeute du
+ *     DERNIER appel de la fiche, à condition que cet appel vienne d'un centre.
+ *   · prime                    →  renderDirPrimesBloc() dans index.html.
+ *     2 % du HT de la 1re cure, due seulement si CRM News nomme la même
+ *     thérapeute que celle du dernier appel. Jamais sur une déduction.
+ * Si l'une des deux bouge, celle-ci bouge aussi, sinon le centre et le bureau
+ * n'afficheront pas le même chiffre et c'est le bureau qui aura raison.
+ * ========================================================================== */
+
+const CRM_NEWS_BASE_ID = 'appI97jEL2mSCg3Wc';
+const TABLE_CLIENTS = 'Clients';
+
+// Prime des thérapeutes, en place depuis le 1er nov. 2026 : 2 % du HT de la
+// 1re cure. Les montants de CRM News sont en TTC, d'où la division par 1,2.
+const PRIME_TAUX = 0.02;
+const PRIME_TVA = 1.2;
+const PRIME_DEBUT = new Date(2026, 10, 1);
+
+// Les statuts qui disent qu'un bilan a été posé, même sans date.
+// Jumeau de DIR_STATUTS_BILAN dans index.html.
+const STATUTS_BILAN = ['Bilan placé', 'Bilan annulé', 'RDV manqué', 'Converti', 'Non convertie'];
+
+// Les périodes proposées. Le navigateur envoie une clé, jamais des dates :
+// c'est le serveur qui décide ce que la clé veut dire.
+function bornesPeriode(cle) {
+  const now = new Date();
+  const debutMois = new Date(now.getFullYear(), now.getMonth(), 1);
+  if (cle === 'moisdernier') {
+    return { start: new Date(now.getFullYear(), now.getMonth() - 1, 1), end: debutMois, libelle: 'Mois dernier' };
+  }
+  if (cle === '30j') {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29);
+    return { start: d, end: null, libelle: '30 derniers jours' };
+  }
+  if (cle === 'tout') {
+    return { start: null, end: null, libelle: 'Depuis le début' };
+  }
+  return { start: debutMois, end: null, libelle: 'Ce mois-ci' };
+}
+
+function dansBornes(iso, b) {
+  if (!b.start && !b.end) return !!iso;
+  if (!iso) return false;
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return false;
+  if (b.start && d < b.start) return false;
+  if (b.end && d >= b.end) return false;
+  return true;
+}
+
+/** Un appel compte pour un centre s'il porte la trace posée par ce serveur. */
+function appelDepuisCentre(quand, drapeau, qui) {
+  return !!quand && (!!drapeau || !!(qui && String(qui).trim()));
+}
+
+/** Les appels d'une fiche, dans l'ordre. Jumeau de therapAppels(). */
+function appelsDe(p) {
+  return [
+    { n: 1, quand: p.appel1, repondu: p.repondu1, qui: p.therapeute1, centre: appelDepuisCentre(p.appel1, p.depuisCentre1, p.therapeute1), message: p.messageContact, bis: p.appel1Bis },
+    { n: 2, quand: p.appel2, repondu: p.repondu2, qui: p.therapeute2, centre: appelDepuisCentre(p.appel2, p.depuisCentre2, p.therapeute2), message: p.messageR2, bis: null },
+    { n: 3, quand: p.appel3, repondu: p.repondu3, qui: p.therapeute3, centre: appelDepuisCentre(p.appel3, p.depuisCentre3, p.therapeute3), message: p.messageR3, bis: null },
+  ].filter((a) => !!a.quand);
+}
+
+function dernierAppel(p) {
+  return appelsDe(p).reduce((garde, a) => (!garde || new Date(a.quand) > new Date(garde.quand)) ? a : garde, null);
+}
+
+/** Le téléphone sous la forme qui sert de clé entre les deux bases. */
+function telNormalise(t) {
+  if (!t) return '';
+  const c = String(t).replace(/[^0-9+]/g, '');
+  if (c.indexOf('0033') === 0) return '+33' + c.slice(4);
+  if (c.charAt(0) === '+') return c;
+  if (c.charAt(0) === '0') return '+33' + c.slice(1);
+  return c;
+}
+
+/** Requête sur une autre base que Prospects Master. */
+async function airtableBase(baseId, table, path) {
+  const res = await fetch(API + '/' + baseId + '/' + encodeURIComponent(table) + path, {
+    headers: { Authorization: 'Bearer ' + process.env.AIRTABLE_PAT },
+  });
+  const texte = await res.text();
+  let data = null;
+  try { data = JSON.parse(texte); } catch (e) { /* laissé à null */ }
+  if (!res.ok) {
+    const err = new Error((data && data.error && (data.error.message || data.error.type)) || 'Airtable ' + res.status);
+    err.statusCode = res.status;
+    throw err;
+  }
+  return data;
+}
+
+/* Les fiches du centre qui ont servi sur la période : un appel, ou un bilan
+ * posé. Sur « Depuis le début » il n'y a pas de filtre de date, et la lecture
+ * est plafonnée — un espace d'appels n'est pas un entrepôt. */
+async function listerPourStats(centre, bornes) {
+  const centres = libellesCentre(centre)
+    .map((c) => '{Centre}="' + echappeFormule(c) + '"').join(',');
+
+  let formule = 'OR(' + centres + ')';
+  if (bornes.start) {
+    const depuis = bornes.start.toISOString().slice(0, 10);
+    const apres = ['1er Appel', '2ème Appel', '3ème Appel', CHAMP_DATE_BILAN_PLACE, CHAMP_BILAN_LE]
+      .map((c) => 'IS_AFTER({' + c + '},"' + depuis + '")').join(',');
+    formule = 'AND(' + formule + ',OR(' + apres + '))';
+  }
+
+  const champs = CHAMPS_LUS.map((f) => 'fields%5B%5D=' + encodeURIComponent(f)).join('&');
+
+  let tous = [];
+  let offset;
+  let pages = 0;
+  do {
+    const params = 'pageSize=100&' + champs +
+      '&filterByFormula=' + encodeURIComponent(formule) +
+      (offset ? '&offset=' + encodeURIComponent(offset) : '');
+    const data = await airtable('?' + params, { method: 'GET' });
+    tous = tous.concat((data.records || []).map(versProspect));
+    offset = data.offset;
+    pages++;
+  } while (offset && pages < 40);
+  return { prospects: tous, tronque: !!offset };
+}
+
+/* Les fiches clientes de CRM News, pour ce centre seulement. Même lecture que
+ * le CRM : les neuf colonnes de cure, le bilan payant, l'avoir. */
+async function listerClients(centre) {
+  const centres = libellesCentre(centre)
+    .map((c) => '{Centre}="' + echappeFormule(c) + '"').join(',');
+  const formule = 'OR(' + centres + ')';
+  const colonnes = ['Tel_norm', 'date de création', 'Date validation', 'Date bilan',
+    'Montant Cure', 'Montant cure 2', 'Montant cure 3', 'Montant cure 4', 'Montant cure 5',
+    'Montant cure 6', 'Montant cure 7', 'Montant cure 8', 'Montant cure 9',
+    'Bilan seul', 'Avoir', 'Centre', 'Thérapeute'];
+  const champs = colonnes.map((f) => 'fields%5B%5D=' + encodeURIComponent(f)).join('&');
+
+  let tous = [];
+  let offset;
+  let pages = 0;
+  do {
+    const params = 'pageSize=100&' + champs +
+      '&filterByFormula=' + encodeURIComponent(formule) +
+      (offset ? '&offset=' + encodeURIComponent(offset) : '');
+    const data = await airtableBase(CRM_NEWS_BASE_ID, TABLE_CLIENTS, '?' + params);
+    tous = tous.concat((data.records || []).map((r) => {
+      const f = r.fields || {};
+      let renouvellements = 0;
+      let nbCures = 0;
+      const c1 = parseFloat(f['Montant Cure']);
+      if (!isNaN(c1) && c1 > 0) nbCures++;
+      ['Montant cure 2', 'Montant cure 3', 'Montant cure 4', 'Montant cure 5',
+       'Montant cure 6', 'Montant cure 7', 'Montant cure 8', 'Montant cure 9'].forEach((k) => {
+        const v = parseFloat(f[k]);
+        if (!isNaN(v)) { renouvellements += v; if (v > 0) nbCures++; }
+      });
+      const cure1 = (f['Montant Cure'] != null && f['Montant Cure'] !== '') ? parseFloat(f['Montant Cure']) : null;
+      const bilanSeul = (f['Bilan seul'] != null && f['Bilan seul'] !== '') ? parseFloat(f['Bilan seul']) : null;
+      return {
+        id: r.id,
+        tel: f['Tel_norm'] || '',
+        // Date de la VENTE, pas de la fiche : règle commune aux trois tableaux
+        // de bord. Seuls les renouvellements prennent la date de validation.
+        venteLe: f['Date validation'] || f['Date bilan'] || f['date de création'] || null,
+        dateCure1: (renouvellements > 0 ? f['date de création'] : (f['Date validation'] || f['Date bilan'] || f['date de création'])) || null,
+        cure1: cure1,
+        renouvellements: renouvellements,
+        nbCures: nbCures,
+        bilanSeul: bilanSeul,
+        avoir: parseFloat(f['Avoir']) || 0,
+        therapeute: f['Thérapeute'] || '',
+      };
+    }));
+    offset = data.offset;
+    pages++;
+  } while (offset && pages < 40);
+  return tous;
+}
+
+/* Le calcul. Rien n'y entre qui ne soit déjà filtré sur le centre. */
+function calculerStats(prospects, clients, bornes) {
+  const par = {};
+  const total = { appels: 0, jointes: 0, messages: 0, essais2: 0, fiches: 0,
+    bilans: 0, cures: 0, ca: 0, prime: 0 };
+  // Qui a placé le bilan, par fiche cliente : sert à la condition de prime.
+  const placeusePar = {};
+  const parTel = {};
+  prospects.forEach((p) => {
+    const t = telNormalise(p.telephone);
+    if (t.length >= 11) parTel[t] = p;
+  });
+
+  function ligne(nom) {
+    const brut = (nom || '').trim();
+    const k = brut.toLowerCase() || '\u0000';
+    if (!par[k]) par[k] = { nom: brut || 'Sans prénom', signe: !!brut,
+      appels: 0, jointes: 0, messages: 0, essais2: 0, fiches: 0,
+      bilans: 0, cures: 0, ca: 0,
+      primeCures: 0, primeHT: 0, primeBrute: 0, primeReprise: 0, prime: 0 };
+    const g = par[k];
+    // « caroll » un jour, « Caroll » le lendemain : on garde la plus soignée.
+    if (brut && brut !== g.nom && brut.charAt(0) === brut.charAt(0).toUpperCase()
+        && g.nom.charAt(0) !== g.nom.charAt(0).toUpperCase()) g.nom = brut;
+    return g;
+  }
+
+  const bilans = [];
+
+  prospects.forEach((p) => {
+    const dansP = appelsDe(p).filter((a) => a.centre && dansBornes(a.quand, bornes));
+    if (dansP.length) {
+      total.fiches++;
+      const vues = {};
+      dansP.forEach((a) => {
+        const g = ligne(a.qui);
+        total.appels++; g.appels++;
+        if (a.repondu) { total.jointes++; g.jointes++; }
+        if (a.message) { total.messages++; g.messages++; }
+        if (a.bis) { total.essais2++; g.essais2++; }
+        const cle = (a.qui || '').trim().toLowerCase();
+        if (!vues[cle]) { vues[cle] = true; g.fiches++; }
+      });
+    }
+
+    // Ce que l'appel du centre a produit. Seules les fiches dont le DERNIER
+    // appel vient d'un centre lui reviennent : si le bureau a reparlé à la
+    // cliente après, c'est lui qui a posé le bilan.
+    const dern = dernierAppel(p);
+    if (!dern || !dern.centre) return;
+    const g = ligne(dern.qui);
+
+    const posee = p.dateBilanPlace || p.bilanLe;
+    const aBilan = !!p.dateBilanPlace || !!p.bilanLe || STATUTS_BILAN.indexOf(p.statut) >= 0;
+    if (aBilan && dansBornes(posee, bornes)) {
+      total.bilans++; g.bilans++;
+      bilans.push({ prospect: p, par: g.nom, quand: posee });
+    }
+    const t = telNormalise(p.telephone);
+    if (t.length >= 11) placeusePar[t] = (dern.qui || '').trim();
+  });
+
+  clients.forEach((c) => {
+    const tel = telNormalise(c.tel);
+    const prem = dansBornes(c.dateCure1, bornes);
+    const rach = c.renouvellements > 0 && dansBornes(c.venteLe, bornes);
+    if (!prem && !rach) return;
+
+    const nomCrm = (c.therapeute || '').trim();
+    const placeuse = (placeusePar[tel] || '').trim();
+    // Sans nom dans CRM News, on retombe sur la thérapeute du dernier appel
+    // pour le COMPTAGE — jamais pour la prime.
+    const g = ligne(nomCrm || placeuse);
+
+    if (prem) {
+      if (c.cure1 != null && c.cure1 > 0) { g.cures++; g.ca += c.cure1; total.cures++; total.ca += c.cure1; }
+    }
+    if (rach) {
+      const n = Math.max(0, c.nbCures - ((c.cure1 != null && c.cure1 > 0) ? 1 : 0));
+      g.cures += n; g.ca += c.renouvellements;
+      total.cures += n; total.ca += c.renouvellements;
+    }
+
+    // ---- Prime ----
+    // On n'utilise JAMAIS le repli « thérapeute du dernier appel » ici : il
+    // rendrait la condition « même thérapeute » vraie par construction, et on
+    // afficherait une prime due sur une déduction.
+    if (prem && c.cure1 > 0 && c.dateCure1 && new Date(c.dateCure1) >= PRIME_DEBUT
+        && nomCrm && placeuse && placeuse.toLowerCase() === nomCrm.toLowerCase()) {
+      const gp = ligne(nomCrm);
+      const htCure = c.cure1 / PRIME_TVA;
+      const htAvoir = (c.avoir || 0) / PRIME_TVA;
+      gp.primeCures++;
+      gp.primeHT += htCure;
+      gp.primeBrute += htCure * PRIME_TAUX;
+      gp.primeReprise += htAvoir * PRIME_TAUX;
+    }
+  });
+
+  const liste = Object.keys(par).map((k) => {
+    const g = par[k];
+    // Un avoir peut dépasser les primes du mois : le net reste négatif, c'est
+    // une reprise, pas un zéro à cacher.
+    g.prime = g.primeBrute - g.primeReprise;
+    return g;
+  }).filter((g) => g.appels > 0 || g.bilans > 0 || g.cures > 0)
+    .sort((a, b) => (b.appels + b.cures * 3) - (a.appels + a.cures * 3));
+
+  total.prime = liste.reduce((s, g) => s + g.prime, 0);
+
+  bilans.sort((a, b) => new Date(b.quand || 0) - new Date(a.quand || 0));
+
+  return { total, therapeutes: liste, bilans: bilans.slice(0, 300), bilansTotal: bilans.length };
+}
+
+async function stats(centre, periodeCle) {
+  const bornes = bornesPeriode(periodeCle);
+  const { prospects, tronque } = await listerPourStats(centre, bornes);
+
+  // CRM News porte le CA et la prime. Si le token du serveur n'y a pas accès,
+  // la page doit rester lisible : on rend les appels et les bilans, et on dit
+  // franchement ce qui manque.
+  let clients = [];
+  let crm = 'ok';
+  try {
+    clients = await listerClients(centre);
+  } catch (e) {
+    crm = (e.statusCode === 403 || e.statusCode === 404) ? 'noaccess' : 'err';
+  }
+
+  const r = calculerStats(prospects, clients, bornes);
+  return {
+    centre,
+    periode: periodeCle || 'mois',
+    libelle: bornes.libelle,
+    crmNews: crm,
+    tronque,
+    total: r.total,
+    therapeutes: r.therapeutes,
+    bilansTotal: r.bilansTotal,
+    bilans: r.bilans.map((b) => ({ par: b.par, quand: b.quand, prospect: b.prospect })),
+  };
+}
+
 exports.handler = async (event) => {
   // Pas d'en-tête CORS : l'API n'est appelable que depuis les pages du site.
   if (event.httpMethod !== 'POST') {
@@ -431,6 +775,9 @@ exports.handler = async (event) => {
     }
     if (req.action === 'liste') {
       return reponse(200, { centre, prospects: await listerProspects(centre) });
+    }
+    if (req.action === 'stats') {
+      return reponse(200, await stats(centre, req.periode));
     }
     if (req.action === 'modifier') {
       return reponse(200, { prospect: await modifier(req.recordId, centre, req.modifs, req.therapeute) });
