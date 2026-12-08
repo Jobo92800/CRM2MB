@@ -172,6 +172,10 @@
   .et-profond { background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.2); color: #fff; }
   /* Le statut est la première chose à lire : c'est la seule pastille pleine. */
   .et-statut { background: #fff; color: var(--profond-haut); }
+  /* La seule pastille verte de l'application : une cure signée, et rien d'autre.
+     « et-profond » ne sert que sur la carte d'identité sombre — posée sur une
+     carte blanche, elle est blanche sur blanc. */
+  .et-succes { background: #e6f5ee; color: var(--succes); }
   .rangee-etiquettes { display: flex; flex-wrap: wrap; gap: var(--space-2); }
   .point { width: 7px; height: 7px; border-radius: var(--radius-pilule); flex: none; }
 
@@ -2262,6 +2266,54 @@ function statsTableau(liste, crm) {
     '<thead>' + colonnes + '</thead><tbody>' + lignes + '</tbody></table></div>';
 }
 
+// Ce que chaque bilan est devenu. Le serveur lit l'état sur le statut
+// d'aujourd'hui : une fiche repartie en R2 garde la date de son ancien
+// rendez-vous, et sans ça l'écran l'annonçait comme s'il tenait encore.
+var ETATS_BILAN = {
+  avenir:   { libelle: 'Rendez-vous à venir',          groupe: 'avenir',    teinte: 'et-mesure' },
+  attente:  { libelle: 'RDV passé \u00b7 suite non notée', groupe: 'reprendre', teinte: 'et-chaude' },
+  annule:   { libelle: 'Annulé',                        groupe: 'reprendre', teinte: 'et-chaude' },
+  noshow:   { libelle: 'Non venue',                     groupe: 'reprendre', teinte: 'et-chaude' },
+  repartie: { libelle: 'Repartie dans la pile',         groupe: 'reprendre', teinte: 'et-chaude' },
+  venue:    { libelle: 'Venue au centre',               groupe: 'venue',     teinte: 'et-douce' },
+  cure:     { libelle: 'Venue \u00b7 cure signée',         groupe: 'venue',     teinte: 'et-succes' },
+};
+
+var GROUPES_BILAN = [
+  { cle: 'avenir',    titre: 'À venir',          phrase: 'Le rendez-vous tient. Vous les attendez au centre.' },
+  { cle: 'reprendre', titre: 'À reprendre',      phrase: 'Le rendez-vous n\'a pas abouti : annulé, manqué, ou la fiche est retournée dans votre pile d\'appels.' },
+  { cle: 'venue',     titre: 'Venues au centre', phrase: 'Elles sont venues, avec ou sans cure à la clé.' },
+];
+
+function etatBilan(b) {
+  return ETATS_BILAN[b.etat] || ETATS_BILAN.repartie;
+}
+
+function statsCarteBilan(b) {
+  var p = b.prospect;
+  var e = etatBilan(b);
+  var nom = ((p.prenom || '') + ' ' + (p.nom || '')).trim() || 'Sans nom';
+  // « RDV le » quand il tient encore, « RDV du » quand il est derrière nous :
+  // deux mots qui évitent qu'on attende quelqu'un pour rien.
+  var rdv = p.bilanLe
+    ? (b.etat === 'avenir' ? 'RDV le ' : 'RDV du ') + formatDateHeure(p.bilanLe)
+    : '';
+  return '<button type="button" class="carte-prospect" data-stats-fiche="' + echapper(p.id) + '" style="width:100%;text-align:left;">' +
+    '<div style="display:flex;justify-content:space-between;gap:var(--space-3);align-items:baseline;flex-wrap:wrap;">' +
+      '<span style="font-weight:600;">' + echapper(nom) + '</span>' +
+      '<span class="petit">Placé le ' + (b.quand ? echapper(formatDate(b.quand)) : '—') + '</span>' +
+    '</div>' +
+    '<div class="rangee-etiquettes" style="margin-top:6px;">' +
+      '<span class="etiquette ' + e.teinte + '">' + e.libelle + '</span>' +
+      (rdv ? '<span class="etiquette et-factuelle">' + echapper(rdv) + '</span>' : '') +
+      (p.raisonAnnulation ? '<span class="etiquette et-chaude">' + echapper(p.raisonAnnulation) + '</span>' : '') +
+      (p.soin ? '<span class="etiquette et-douce">' + echapper(p.soin) + '</span>' : '') +
+      (b.par ? '<span class="etiquette et-factuelle">' + echapper(b.par) + '</span>' : '') +
+      (b.etat === 'repartie' && p.statut ? '<span class="etiquette et-statut">aujourd\'hui : ' + echapper(p.statut) + '</span>' : '') +
+    '</div>' +
+  '</button>';
+}
+
 function statsListeBilans(s) {
   var tous = s.bilans || [];
   var miens = tous.filter(function (b) { return memePrenom(b.par, etat.prenom); });
@@ -2280,34 +2332,44 @@ function statsListeBilans(s) {
         : 'Aucun bilan placé depuis le centre sur cette période.') + '</p>';
   }
 
-  var lignes = liste.map(function (b) {
-    var p = b.prospect;
-    var nom = ((p.prenom || '') + ' ' + (p.nom || '')).trim() || 'Sans nom';
-    return '<button type="button" class="carte-prospect" data-stats-fiche="' + echapper(p.id) + '" style="width:100%;text-align:left;">' +
-      '<div style="display:flex;justify-content:space-between;gap:var(--space-3);align-items:baseline;flex-wrap:wrap;">' +
-        '<span style="font-weight:600;">' + echapper(nom) + '</span>' +
-        '<span class="petit">' + (b.quand ? echapper(formatDate(b.quand)) : '—') + '</span>' +
-      '</div>' +
-      '<div class="rangee-etiquettes" style="margin-top:6px;">' +
-        (p.statut ? '<span class="etiquette et-statut">' + echapper(p.statut) + '</span>' : '') +
-        (p.soin ? '<span class="etiquette et-douce">' + echapper(p.soin) + '</span>' : '') +
-        (b.par ? '<span class="etiquette et-factuelle">' + echapper(b.par) + '</span>' : '') +
-        (p.bilanLe ? '<span class="etiquette et-mesure">RDV ' + echapper(formatDateHeure(p.bilanLe)) + '</span>' : '') +
-      '</div>' +
-    '</button>';
+  // Le détail juste sous le compte : le chiffre reste celui du bureau, mais on
+  // dit tout de suite ce qu'il recouvre.
+  var parGroupe = {};
+  liste.forEach(function (b) {
+    var g = etatBilan(b).groupe;
+    (parGroupe[g] = parGroupe[g] || []).push(b);
+  });
+  var resume = '<p class="petit" style="margin:0 0 var(--space-2);"><b>' + liste.length + ' placé' + (liste.length > 1 ? 's' : '') + '</b>' +
+    GROUPES_BILAN.map(function (g) {
+      var n = (parGroupe[g.cle] || []).length;
+      return n ? ' · ' + n + ' ' + g.titre.toLowerCase() : '';
+    }).join('') + '</p>';
+
+  var corps = GROUPES_BILAN.map(function (g) {
+    var lot = parGroupe[g.cle] || [];
+    if (!lot.length) return '';
+    return '<div style="margin-top:var(--space-4);">' +
+      '<p class="surtitre-carte" style="margin:0;">' + g.titre + ' · ' + lot.length + '</p>' +
+      '<p class="petit" style="margin:2px 0 var(--space-3);">' + g.phrase + '</p>' +
+      '<div style="display:flex;flex-direction:column;gap:var(--space-2);">' + lot.map(statsCarteBilan).join('') + '</div>' +
+    '</div>';
   }).join('');
 
   var trop = s.bilansTotal > tous.length
     ? '<p class="mention" style="margin:var(--space-3) 0 0;">Les ' + tous.length + ' plus récents sur ' + s.bilansTotal + ' : resserrez la période pour voir les autres.</p>'
     : '';
 
-  return bascule + '<div style="display:flex;flex-direction:column;gap:var(--space-2);max-height:46vh;overflow-y:auto;">' + lignes + '</div>' + trop;
+  return bascule + resume +
+    '<div style="max-height:52vh;overflow-y:auto;">' + corps + '</div>' + trop;
 }
 
 /* La fiche d'une cliente déjà passée au bilan : en lecture seule. Elle n'est
  * plus dans la pile d'appels, il n'y a donc rien à y enregistrer — on la relit
  * avant qu'elle vienne au centre, c'est tout. */
-function statsFiche(p, par) {
+function statsFiche(entree) {
+  var p = entree.prospect;
+  var par = entree.par;
+  var e = etatBilan(entree);
   var nom = ((p.prenom || '') + ' ' + (p.nom || '')).trim() || 'Sans nom';
   function ligne(libelle, valeur) {
     if (!valeur) return '';
@@ -2329,8 +2391,10 @@ function statsFiche(p, par) {
     '</div>' +
     '<div class="carte" style="margin-top:var(--space-4);">' +
       '<p class="surtitre-carte">Le bilan</p>' +
+      ligne('Où ça en est', '<b>' + e.libelle + '</b>') +
       ligne('Posé par', par ? echapper(par) : '—') +
-      ligne('Rendez-vous au centre', p.bilanLe ? echapper(formatDateHeure(p.bilanLe)) : '—') +
+      ligne('Rendez-vous', p.bilanLe ? echapper(formatDateHeure(p.bilanLe)) : '—') +
+      ligne('Raison de l\'annulation', p.raisonAnnulation ? echapper(p.raisonAnnulation) : '') +
       ligne('Statut aujourd\'hui', p.statut ? echapper(p.statut) : '—') +
       ligne('Soin', p.soin ? echapper(p.soin) : '') +
       ligne('Habite à proximité', p.habiteProximite ? 'Oui' : '') +
@@ -2371,7 +2435,7 @@ function dessinerStats() {
     phrase.textContent = '';
     corps.innerHTML = entree
       ? '<button type="button" id="stats-retour" class="bouton-tertiaire" style="margin-bottom:var(--space-4);">← Retour aux résultats</button>' +
-        statsFiche(entree.prospect, entree.par)
+        statsFiche(entree)
       : '<p class="petit">Fiche introuvable.</p>';
     var retour = document.getElementById('stats-retour');
     if (retour) retour.onclick = function () { etat.statsFiche = null; dessinerStats(); };
@@ -2424,7 +2488,8 @@ function dessinerStats() {
     '</div>' +
     '<div class="carte" style="margin-top:var(--space-4);">' +
       '<p class="surtitre-carte">Les bilans placés</p>' +
-      '<p class="petit" style="margin:4px 0 0;">Les clientes que vous avez envoyées au centre. Cliquez une ligne pour relire sa fiche.</p>' +
+      '<p class="petit" style="margin:4px 0 var(--space-2);">Les clientes que vous avez envoyées au centre. Cliquez une ligne pour relire sa fiche.</p>' +
+      '<p class="mention" style="margin:0;">Un bilan reste compté pour vous même si la personne annule ensuite : c\'est le rendez-vous que vous aviez obtenu. Chaque ligne indique où ça en est <b>aujourd\'hui</b>.</p>' +
       statsListeBilans(s) +
     '</div>';
 

@@ -168,9 +168,9 @@ const CHAMPS_LUS = [
   'R1 :Notes', 'R2 :Notes', 'R3 :Notes',
   'Prochain rappel', 'Commentaire interne', 'Bilan placé le : ', 'Statut changé le',
   // Lus pour « Les résultats du centre » : la trace de l'appel passé depuis un
-  // centre, et le jour où le bilan a été posé.
+  // centre, le jour où le bilan a été posé, et ce que le bilan est devenu.
   'Appel 1 depuis centre', 'Appel 2 depuis centre', 'Appel 3 depuis centre',
-  'Date Bilan Placé',
+  'Date Bilan Placé', 'Raison annulation', 'Bilan réalisé', 'Bilan confirmé',
   'Note vocale envoyée', 'SMS R2 envoyé', 'SMS R3 envoyé', '1er Appel 2e essai',
   'Habite à proximité', 'Peut venir chaque semaine', 'Antécédents médicaux',
   CHAMP_RAPPEL_THERAPEUTE,
@@ -256,6 +256,9 @@ function versProspect(r) {
     depuisCentre2: !!f['Appel 2 depuis centre'],
     depuisCentre3: !!f['Appel 3 depuis centre'],
     dateBilanPlace: f[CHAMP_DATE_BILAN_PLACE] || null,
+    raisonAnnulation: select(f['Raison annulation']),
+    bilanRealise: !!f['Bilan réalisé'],
+    bilanConfirme: !!f['Bilan confirmé'],
     therapeute1: f['Appel 1 thérapeute'] || '',
     therapeute2: f['Appel 2 thérapeute'] || '',
     therapeute3: f['Appel 3 thérapeute'] || '',
@@ -601,6 +604,30 @@ async function listerClients(centre) {
   return tous;
 }
 
+/* Ce que le bilan est devenu, lu sur le statut d'aujourd'hui.
+ *
+ * « Bilan placé le : » et « Date Bilan Placé » ne sont jamais effacés : une
+ * fiche qui repart en R2 après une annulation garde la trace de son ancien
+ * rendez-vous. Le bilan compte quand même — elle l'avait obtenu, c'est sa
+ * performance, et c'est ce que compte le bureau — mais la liste doit dire ce
+ * qu'il est devenu, sinon une thérapeute attend une cliente qui ne viendra pas.
+ * Constaté le 8 déc. 2026 sur Juana Pastor : bilan posé le 1er pour le 8 à
+ * 16 h, annulée pour empêchement personnel à 15 h 43, repassée en R2. */
+function etatDuBilan(p, maintenant) {
+  var s = p.statut || '';
+  if (s === 'Converti') return 'cure';
+  if (s === 'Non convertie') return 'venue';
+  if (s === 'Bilan annulé') return 'annule';
+  if (s === 'RDV manqué') return 'noshow';
+  if (s === 'Bilan placé') {
+    if (p.bilanRealise) return 'venue';
+    return (p.bilanLe && new Date(p.bilanLe) >= maintenant) ? 'avenir' : 'attente';
+  }
+  // R2, À rappeler, Injoignable, Perdu, Nouveau… : le bureau ou le centre l'a
+  // remise dans la pile après coup.
+  return 'repartie';
+}
+
 /* Le calcul. Rien n'y entre qui ne soit déjà filtré sur le centre. */
 function calculerStats(prospects, clients, bornes) {
   const par = {};
@@ -629,6 +656,7 @@ function calculerStats(prospects, clients, bornes) {
   }
 
   const bilans = [];
+  const maintenant = new Date();
 
   prospects.forEach((p) => {
     const dansP = appelsDe(p).filter((a) => a.centre && dansBornes(a.quand, bornes));
@@ -657,7 +685,7 @@ function calculerStats(prospects, clients, bornes) {
     const aBilan = !!p.dateBilanPlace || !!p.bilanLe || STATUTS_BILAN.indexOf(p.statut) >= 0;
     if (aBilan && dansBornes(posee, bornes)) {
       total.bilans++; g.bilans++;
-      bilans.push({ prospect: p, par: g.nom, quand: posee });
+      bilans.push({ prospect: p, par: g.nom, quand: posee, etat: etatDuBilan(p, maintenant) });
     }
     const t = telNormalise(p.telephone);
     if (t.length >= 11) placeusePar[t] = (dern.qui || '').trim();
@@ -741,7 +769,7 @@ async function stats(centre, periodeCle) {
     total: r.total,
     therapeutes: r.therapeutes,
     bilansTotal: r.bilansTotal,
-    bilans: r.bilans.map((b) => ({ par: b.par, quand: b.quand, prospect: b.prospect })),
+    bilans: r.bilans.map((b) => ({ par: b.par, quand: b.quand, etat: b.etat, prospect: b.prospect })),
   };
 }
 

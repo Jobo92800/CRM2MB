@@ -445,6 +445,29 @@ bilans s'affichent, les colonnes cures / CA / prime disparaissent, et un message
 demander au bureau. À vérifier en mise en service : le `AIRTABLE_PAT` de Netlify doit avoir la base
 CRM News dans ses droits, sinon ni le CA ni les primes n'apparaîtront.
 
+**Ce que le bilan est devenu.** Repéré le 8 décembre 2026 : la liste montrait « RDV 08/12 à 16:00 »
+pour une cliente qui avait annulé le matin même. `Bilan placé le : ` et `Date Bilan Placé` ne sont
+jamais effacés — une fiche qui repart en R2 après une annulation garde la trace de son ancien
+rendez-vous. Le bilan **reste compté** (elle l'avait obtenu, c'est sa performance, et c'est ce que
+compte le bureau), mais chaque ligne porte désormais son état d'aujourd'hui, calculé côté serveur
+par `etatDuBilan()` à partir du statut :
+
+| État | Statut de la fiche | Ce que la thérapeute lit |
+|---|---|---|
+| `avenir` | Bilan placé, RDV à venir | Rendez-vous à venir — « RDV **le** 19/12 » |
+| `attente` | Bilan placé, RDV passé | RDV passé · suite non notée |
+| `annule` | Bilan annulé | Annulé, avec la raison |
+| `noshow` | RDV manqué | Non venue |
+| `repartie` | R2, À rappeler, Injoignable, Perdu… | Repartie dans la pile, + le statut du jour |
+| `venue` | Non convertie, ou Bilan réalisé | Venue au centre |
+| `cure` | Converti | Venue · cure signée |
+
+La liste est rangée en trois groupes — **À venir**, **À reprendre**, **Venues au centre** — et le
+compte se lit « 26 placés · 2 à venir · 10 à reprendre · 14 venues ». Seul l'état `avenir` écrit
+« RDV **le** » : partout ailleurs c'est « RDV **du** », pour qu'on n'attende personne pour rien.
+
+`Raison annulation`, `Bilan réalisé` et `Bilan confirmé` ont rejoint `CHAMPS_LUS` à cette occasion.
+
 La lecture est plafonnée à 4 000 fiches par période ; au-delà le panneau le dit et invite à
 resserrer la période.
 
