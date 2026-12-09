@@ -698,7 +698,7 @@ const state = {
   dirTo: null,            // période personnalisée : fin (yyyy-mm-dd)
   archive: [],            // prospects archivés (table Perdu / Injoignable)
   clients: [],            // clients CRM News (CA réel)
-  dirDataStatus: { archive: 'pending', clients: 'pending' },
+  dirDataStatus: { archive: 'pending', clients: 'pending', clientsErreur: '' },
   dirDataStarted: false,
   gestion: {              // onglet Gestion centre
     centre: null, recherche: '', tri: 'urgence', retrait: 'tous',
@@ -976,21 +976,82 @@ function fmtDureeSec(s) {
   return Math.floor(m / 60) + ' h ' + String(m % 60).padStart(2, '0');
 }
 
+/* Airtable n'accepte que 5 requêtes par seconde et par base, toutes sources
+ * confondues (cette page, les automatisations, les autres outils). Une page du
+ * CRM en enchaîne des dizaines à la suite : 45 pour les prospects, 26 pour
+ * l'archive, 25 pour CRM News. Au-delà, Airtable répond 429 et bloque la base
+ * 30 secondes. C'est ce qui faisait tomber le CA et les primes à zéro certains
+ * jours et pas d'autres (constaté le 9 déc. 2026).
+ * On espace donc les appels base par base, et on réessaie tout seul quand
+ * Airtable refuse. Une écriture (enregistrer une fiche) passe devant la file :
+ * elle ne doit jamais attendre la fin d'un rafraîchissement de fond. */
+var AT_ESPACE_MS = 250;  // 4 appels/s au maximum : on garde une marge pour les automatisations qui lisent la même base.
+var AT_FILES = {};
+
+function atFile(baseId) {
+  if (!AT_FILES[baseId]) AT_FILES[baseId] = { dernier: 0, attente: [], programme: false };
+  return AT_FILES[baseId];
+}
+
+function atTourner(baseId) {
+  var f = atFile(baseId);
+  if (f.programme || !f.attente.length) return;
+  f.programme = true;
+  var pause = Math.max(0, f.dernier + AT_ESPACE_MS - Date.now());
+  setTimeout(function () {
+    f.dernier = Date.now();
+    f.programme = false;
+    var suivant = f.attente.shift();
+    if (suivant) suivant();
+    atTourner(baseId);
+  }, pause);
+}
+
+function atSonTour(baseId, prioritaire) {
+  return new Promise(function (resolve) {
+    var f = atFile(baseId);
+    if (prioritaire) f.attente.unshift(resolve); else f.attente.push(resolve);
+    atTourner(baseId);
+  });
+}
+
+async function airtableFetch(baseId, url, init, prioritaire) {
+  var essais = 0;
+  while (true) {
+    await atSonTour(baseId, prioritaire);
+    var res = null, panne = null;
+    try { res = await fetch(url, init); } catch (e) { panne = e; }
+    if (!panne && res.ok) return res;
+    var statut = panne ? 0 : res.status;
+    var rattrapable = !!panne || statut === 429 || statut >= 500;
+    if (rattrapable && essais < 3) {
+      essais++;
+      // Airtable bloque la base 30 secondes après un 429 : inutile de revenir avant.
+      var repos = statut === 429 ? 31000 : 1500 * essais;
+      console.warn('Airtable ' + (statut || 'réseau') + ' sur ' + baseId + ' — nouvel essai dans ' + Math.round(repos / 1000) + ' s (' + essais + '/3)');
+      await new Promise(function (r) { setTimeout(r, repos); });
+      continue;
+    }
+    if (panne) throw panne;
+    var text = await res.text();
+    var err = new Error('Erreur ' + res.status + ' : ' + text.slice(0, 200));
+    err.status = res.status;
+    throw err;
+  }
+}
+
 async function directCall(path, options) {
   var url = 'https://api.airtable.com/v0/' + AIRTABLE_BASE_ID + '/' + AIRTABLE_TABLE_ID + path;
   var headers = {};
   var pat = localStorage.getItem(STORAGE_KEY);
   if (pat) headers['Authorization'] = 'Bearer ' + pat;
-  if (options && options.method && options.method !== 'GET') headers['Content-Type'] = 'application/json';
-  var res = await fetch(url, {
+  var ecriture = !!(options && options.method && options.method !== 'GET');
+  if (ecriture) headers['Content-Type'] = 'application/json';
+  var res = await airtableFetch(AIRTABLE_BASE_ID, url, {
     method: (options && options.method) || 'GET',
     headers: headers,
     body: (options && options.body) || undefined,
-  });
-  if (!res.ok) {
-    var text = await res.text();
-    throw new Error('Erreur ' + res.status + ' : ' + text.slice(0, 200));
-  }
+  }, ecriture);
   return res.json();
 }
 
@@ -1005,13 +1066,7 @@ async function directCallBase(baseId, table, path) {
   var headers = {};
   var pat = localStorage.getItem(STORAGE_KEY);
   if (pat) headers['Authorization'] = 'Bearer ' + pat;
-  var res = await fetch(url, { headers: headers });
-  if (!res.ok) {
-    var text = await res.text();
-    var err = new Error('Erreur ' + res.status + ' : ' + text.slice(0, 200));
-    err.status = res.status;
-    throw err;
-  }
+  var res = await airtableFetch(baseId, url, { headers: headers }, false);
   return res.json();
 }
 
@@ -1060,9 +1115,20 @@ async function fetchDirectionData() {
   }
   if (state.currentView === 'direction') renderDirection();
 
-  // --- Clients CRM News (CA réel) ---
+  await fetchClientsCrmNews();
+}
+
+/* CRM News est une seconde base, lue à part. Deux raisons de l'isoler, apprises
+ * le 9 déc. 2026, le jour où le CA et les primes sont restés à zéro sans qu'on
+ * sache pourquoi : une panne de ce côté ne doit pas obliger à recharger les
+ * 7 000 fiches du CRM pour réessayer, et l'erreur exacte doit s'afficher à
+ * l'écran. « Erreur de chargement » tout court ne dit pas si c'est un refus
+ * d'accès, une limite de débit d'Airtable ou une coupure réseau. */
+async function fetchClientsCrmNews() {
   try {
     state.dirDataStatus.clients = 'loading';
+    state.dirDataStatus.clientsErreur = '';
+    if (state.currentView === 'direction') renderDirection();
     var champsClients = ['Tel_norm', 'date de création', 'Date validation', 'Date bilan',
       'Montant Cure', 'Montant cure 2', 'Montant cure 3',
       'Montant cure 4', 'Montant cure 5', 'Montant cure 6', 'Montant cure 7', 'Montant cure 8', 'Montant cure 9',
@@ -1119,6 +1185,7 @@ async function fetchDirectionData() {
   } catch (e) {
     console.error('CRM News non chargé :', e);
     state.dirDataStatus.clients = (e.status === 403 || e.status === 404) ? 'noaccess' : 'err';
+    state.dirDataStatus.clientsErreur = (e.status ? 'HTTP ' + e.status + ' — ' : '') + (e.message || String(e));
   }
   if (state.currentView === 'direction') renderDirection();
 }
@@ -2490,10 +2557,21 @@ function renderDirCAReelSection() {
 
   if (st !== 'ok') {
     var msg = st === 'noaccess'
-      ? '⚠️ Ta clé Airtable n\'a pas encore accès à la base CRM News. Va sur airtable.com/create/tokens → ton token → Access → Add a base → CRM News → Save. Puis recharge la page.'
-      : st === 'err' ? '⚠️ Erreur de chargement de CRM News — recharge la page ou regarde la console (F12).'
+      ? '⚠️ Ta clé Airtable n\'a pas encore accès à la base CRM News. Va sur airtable.com/create/tokens → ton token → Access → Add a base → CRM News → Save. Puis clique sur « Réessayer ».'
+      : st === 'err' ? '⚠️ CRM News n\'a pas pu être lu. Sans cette base, pas de CA réel, pas de cures et pas de primes : tout le reste du cockpit est juste.'
+      : st === 'loading' ? '⏳ Lecture des encaissements CRM News…'
       : '⏳ Chargement des encaissements CRM News…';
-    return { sous: 'Ce qui a été réellement encaissé en centre', html: '<p class="text-sm text-neutral-600 pt-2">' + msg + '</p>' };
+    // Le détail de l'erreur à l'écran : « erreur de chargement » ne dit pas si
+    // c'est un refus d'accès, une limite de débit d'Airtable ou le réseau.
+    var detail = state.dirDataStatus.clientsErreur
+      ? '<p class="text-xs mt-2 font-mono px-2 py-1.5 rounded" style="background:' + DIR_C.alerte.fond + ';color:' + DIR_C.alerte.texte + ';">' +
+          escapeHtml(state.dirDataStatus.clientsErreur) + '</p>'
+      : '';
+    var bouton = (st === 'err' || st === 'noaccess')
+      ? '<button id="dir-recharger-crm" class="mt-3 px-3 py-1.5 rounded-lg text-xs font-semibold text-white" style="background:#171717;">Réessayer CRM News</button>'
+      : '';
+    return { sous: 'Ce qui a été réellement encaissé en centre',
+      html: '<p class="text-sm text-neutral-600 pt-2">' + msg + '</p>' + detail + bouton };
   }
 
   var ca = dirCAPeriode();
@@ -2769,7 +2847,9 @@ function renderDirTherapeutesSection() {
   }
 
   var avertissementCRM = state.dirDataStatus.clients !== 'ok'
-    ? '<p class="text-[11px] mt-2" style="color:' + dirEncre('alerte') + ';">⚠️ CRM News n\'est pas chargé : les colonnes « En centre » restent à zéro. Seule la partie téléphone est fiable pour l\'instant.</p>'
+    ? '<p class="text-[11px] mt-2" style="color:' + dirEncre('alerte') + ';">⚠️ CRM News n\'est pas chargé : les colonnes « En centre », le CA et les primes restent à zéro. Seule la partie téléphone est fiable. ' +
+        (state.dirDataStatus.clientsErreur ? '(' + escapeHtml(state.dirDataStatus.clientsErreur) + ') ' : '') +
+        'Le détail et le bouton « Réessayer » sont dans l\'onglet CA &amp; centres.</p>'
     : '';
 
   return {
@@ -3207,7 +3287,7 @@ function renderDirection() {
     ' <span class="align-middle">— sauf mention contraire, chaque section compte ce qui a été FAIT sur la période : leads créés, appels passés, bilans posés, cures vendues — même si le prospect s\'est inscrit avant.</span>' +
     ' <span class="align-middle">Sources : ✓ Prospects (' + state.prospects.length + ')' +
       ' · ' + (state.dirDataStatus.archive === 'ok' ? '✓ Archive (' + state.archive.length + ')' : state.dirDataStatus.archive === 'err' ? '⚠️ Archive' : '⏳ Archive') +
-      ' · ' + (state.dirDataStatus.clients === 'ok' ? '✓ CRM News (' + state.clients.length + ')' : state.dirDataStatus.clients === 'noaccess' ? '⚠️ CRM News (accès clé à donner)' : state.dirDataStatus.clients === 'err' ? '⚠️ CRM News' : '⏳ CRM News') +
+      ' · ' + (state.dirDataStatus.clients === 'ok' ? '✓ CRM News (' + state.clients.length + ')' : state.dirDataStatus.clients === 'noaccess' ? '⚠️ CRM News (accès clé à donner)' : state.dirDataStatus.clients === 'err' ? '<span title="' + escapeHtml(state.dirDataStatus.clientsErreur || '') + '">⚠️ CRM News</span>' : '⏳ CRM News') +
       ' · <strong>build B1</strong></span></p>';
 
   container.innerHTML = enTete + '<div class="space-y-3">' + corps + '</div>' + pied;
@@ -3257,6 +3337,8 @@ function renderDirection() {
   container.querySelectorAll('[data-dir-pli]').forEach(function (el) {
     el.onclick = function () { dirBasculerPli(el.getAttribute('data-dir-pli')); renderDirection(); };
   });
+  var recharger = document.getElementById('dir-recharger-crm');
+  if (recharger) recharger.onclick = function () { fetchClientsCrmNews(); };
   var tout = document.getElementById('dir-tout-plier');
   if (tout) tout.onclick = function () {
     var fermer = !dirToutPlie(dirBlocsDeLOnglet());
