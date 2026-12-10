@@ -283,23 +283,91 @@ function versProspect(r) {
   };
 }
 
+/* Airtable n'accepte que 5 requêtes par seconde et par base, toutes sources
+ * confondues : cette fonction, le CRM du bureau et les automatisations lisent
+ * les mêmes bases. Une demande de résultats enchaîne une quinzaine de pages à
+ * la suite ; sans pause elle dépasse la limite à elle seule, et Airtable répond
+ * 429 (constaté côté bureau le 9 déc. 2026).
+ *
+ * On espace donc les appels base par base. Mais Netlify coupe la fonction au
+ * bout de 10 secondes : les pauses sont plafonnées par un budget, et une fois
+ * ce budget dépassé on repasse à pleine vitesse. Mieux vaut frôler la limite
+ * d'Airtable que rendre une page blanche à la thérapeute. */
+const AT_ESPACE_MS = 220;   // 4,5 appels par seconde et par base
+const AT_BUDGET_MS = 5500;  // temps d'attente maximal avant de repasser à pleine vitesse
+const AT_FILES = {};
+let atDepart = Date.now();
+
+/** Remet le budget à zéro : appelé au début de chaque demande. */
+function atNouvelleDemande() { atDepart = Date.now(); }
+
+function atResteDuTemps(marge) { return Date.now() - atDepart < AT_BUDGET_MS - (marge || 0); }
+
+function atTourner(baseId) {
+  const f = AT_FILES[baseId];
+  if (f.programme || !f.attente.length) return;
+  f.programme = true;
+  const pause = atResteDuTemps() ? Math.max(0, f.dernier + AT_ESPACE_MS - Date.now()) : 0;
+  setTimeout(() => {
+    f.dernier = Date.now();
+    f.programme = false;
+    const suivant = f.attente.shift();
+    if (suivant) suivant();
+    atTourner(baseId);
+  }, pause);
+}
+
+/** Attend son tour sur cette base. Une écriture passe devant la file. */
+function atSonTour(baseId, prioritaire) {
+  return new Promise((resolve) => {
+    if (!AT_FILES[baseId]) AT_FILES[baseId] = { dernier: 0, attente: [], programme: false };
+    const f = AT_FILES[baseId];
+    if (prioritaire) f.attente.unshift(resolve); else f.attente.push(resolve);
+    atTourner(baseId);
+  });
+}
+
+/* Un appel à Airtable : il attend son tour, et se rattrape si Airtable sature
+ * ou si le réseau lâche — à condition qu'il reste du temps avant la coupure. */
+async function appelAirtable(baseId, url, init, prioritaire) {
+  let essais = 0;
+  for (;;) {
+    await atSonTour(baseId, prioritaire);
+    let res = null;
+    let panne = null;
+    try { res = await fetch(url, init); } catch (e) { panne = e; }
+    if (!panne && res.ok) {
+      const texte = await res.text();
+      try { return JSON.parse(texte); } catch (e) { return null; }
+    }
+    const statut = panne ? 0 : res.status;
+    const rattrapable = !!panne || statut === 429 || statut >= 500;
+    if (rattrapable && essais < 2 && atResteDuTemps(2000)) {
+      essais++;
+      await new Promise((r) => setTimeout(r, statut === 429 ? 1200 : 700));
+      continue;
+    }
+    if (panne) throw panne;
+    const texte = await res.text();
+    let data = null;
+    try { data = JSON.parse(texte); } catch (e) { /* laissé à null */ }
+    const err = new Error(statut === 429
+      ? 'Airtable est momentanément saturé. Réessayez dans une minute.'
+      : ((data && data.error && (data.error.message || data.error.type)) || 'Airtable ' + statut));
+    err.statusCode = statut;
+    throw err;
+  }
+}
+
 async function airtable(path, options) {
-  const res = await fetch(API + '/' + BASE_ID + '/' + encodeURIComponent(TABLE) + path, {
+  const ecriture = !!(options && options.method && options.method !== 'GET');
+  return appelAirtable(BASE_ID, API + '/' + BASE_ID + '/' + encodeURIComponent(TABLE) + path, {
     ...options,
     headers: {
       Authorization: 'Bearer ' + process.env.AIRTABLE_PAT,
       ...((options && options.headers) || {}),
     },
-  });
-  const texte = await res.text();
-  let data = null;
-  try { data = JSON.parse(texte); } catch (e) { /* laissé à null */ }
-  if (!res.ok) {
-    const err = new Error((data && data.error && (data.error.message || data.error.type)) || 'Airtable ' + res.status);
-    err.statusCode = res.status;
-    throw err;
-  }
-  return data;
+  }, ecriture);
 }
 
 /** Tous les prospects à appeler du centre, sauf les retirés, paginés. */
@@ -504,18 +572,9 @@ function telNormalise(t) {
 
 /** Requête sur une autre base que Prospects Master. */
 async function airtableBase(baseId, table, path) {
-  const res = await fetch(API + '/' + baseId + '/' + encodeURIComponent(table) + path, {
+  return appelAirtable(baseId, API + '/' + baseId + '/' + encodeURIComponent(table) + path, {
     headers: { Authorization: 'Bearer ' + process.env.AIRTABLE_PAT },
-  });
-  const texte = await res.text();
-  let data = null;
-  try { data = JSON.parse(texte); } catch (e) { /* laissé à null */ }
-  if (!res.ok) {
-    const err = new Error((data && data.error && (data.error.message || data.error.type)) || 'Airtable ' + res.status);
-    err.statusCode = res.status;
-    throw err;
-  }
-  return data;
+  }, false);
 }
 
 /* Les fiches du centre qui ont servi sur la période : un appel, ou un bilan
@@ -746,18 +805,24 @@ function calculerStats(prospects, clients, bornes) {
 
 async function stats(centre, periodeCle) {
   const bornes = bornesPeriode(periodeCle);
-  const { prospects, tronque } = await listerPourStats(centre, bornes);
 
   // CRM News porte le CA et la prime. Si le token du serveur n'y a pas accès,
   // la page doit rester lisible : on rend les appels et les bilans, et on dit
   // franchement ce qui manque.
-  let clients = [];
-  let crm = 'ok';
-  try {
-    clients = await listerClients(centre);
-  } catch (e) {
-    crm = (e.statusCode === 403 || e.statusCode === 404) ? 'noaccess' : 'err';
-  }
+  //
+  // Les deux lectures partent ensemble : ce sont deux bases différentes, donc
+  // deux limites de débit séparées. Les faire l'une après l'autre ne protégeait
+  // de rien et doublait l'attente de la thérapeute.
+  const [fiches, cote] = await Promise.all([
+    listerPourStats(centre, bornes),
+    listerClients(centre).then(
+      (r) => ({ clients: r, crm: 'ok' }),
+      (e) => ({ clients: [], crm: (e.statusCode === 403 || e.statusCode === 404) ? 'noaccess' : 'err' })),
+  ]);
+  const prospects = fiches.prospects;
+  const tronque = fiches.tronque;
+  const clients = cote.clients;
+  const crm = cote.crm;
 
   const r = calculerStats(prospects, clients, bornes);
   return {
@@ -774,6 +839,7 @@ async function stats(centre, periodeCle) {
 }
 
 exports.handler = async (event) => {
+  atNouvelleDemande();
   // Pas d'en-tête CORS : l'API n'est appelable que depuis les pages du site.
   if (event.httpMethod !== 'POST') {
     return reponse(405, { error: 'Méthode non autorisée' });

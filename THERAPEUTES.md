@@ -471,6 +471,13 @@ compte se lit « 26 placés · 2 à venir · 10 à reprendre · 14 venues ». Se
 La lecture est plafonnée à 4 000 fiches par période ; au-delà le panneau le dit et invite à
 resserrer la période.
 
+**« Airtable est momentanément saturé. Réessayez dans une minute. »** Ce message remplace depuis
+le 10 déc. 2026 une erreur technique illisible. Airtable n'accepte que 5 requêtes par seconde et
+par base, toutes sources confondues : l'espace thérapeutes, le CRM du bureau et les automatisations
+lisent les mêmes bases. Les résultats du centre en demandent une quinzaine à la suite ; ils sont
+désormais espacés, et un refus passager est rattrapé tout seul. Si le message apparaît quand même,
+il n'y a rien à réparer : attendre une minute et rouvrir « Mes résultats » suffit.
+
 ### Ce qu'il faut vérifier
 
 Trois points que le livret fait valider avant de placer un bilan : `Habite à proximité`,
